@@ -1,0 +1,42 @@
+{
+  "name": "blanket-run",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Blanket Run - real-time coordination of donated blankets and jackets between collection points, shelters and volunteers. Built on AWS Amplify Gen 2, Lambda and DynamoDB.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "sandbox": "npx ampx sandbox",
+    "sandbox:delete": "npx ampx sandbox delete"
+  },
+  "dependencies": {
+    "@aws-amplify/ui-react": "^6.15.8",
+    "aws-amplify": "^6.22.3",
+    "leaflet": "^1.9.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-leaflet": "^5.0.0"
+  },
+  "devDependencies": {
+    "@aws-amplify/backend": "^1.25.1",
+    "@aws-amplify/backend-cli": "^1.10.1",
+    "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/lib-dynamodb": "^3.1194.0",
+    "@types/aws-lambda": "^8.10.165",
+    "@types/leaflet": "^1.9.23",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1",
+    "esbuild": "^0.25.12",
+    "typescript": "~5.8.2",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.7"
+  }
+}

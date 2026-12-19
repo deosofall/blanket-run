@@ -1,0 +1,12 @@
+node_modules
+dist
+.amplify
+amplify_outputs*
+amplifyconfiguration*
+.env*
+!.env.example
+*.log
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.claude/
