@@ -18,6 +18,15 @@ const PickupDetail = lazy(() => import('./pages/PickupDetail'));
 const About = lazy(() => import('./pages/About'));
 const Join = lazy(() => import('./pages/Join'));
 const Lab = lazy(() => import('./pages/Lab'));
+const SmartOps = lazy(() => import('./pages/SmartOps'));
+const Intelligence = lazy(() => import('./pages/Intelligence'));
+const Rescue = lazy(() => import('./pages/Rescue'));
+const Passports = lazy(() => import('./pages/Passports'));
+const Passport = lazy(() => import('./pages/Passport'));
+const Radar = lazy(() => import('./pages/Radar'));
+const Impact = lazy(() => import('./pages/Impact'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Profile = lazy(() => import('./pages/Profile'));
 
 const TITLES: Record<string, string> = {
   home: 'A little warmth goes a long way',
@@ -28,6 +37,15 @@ const TITLES: Record<string, string> = {
   about: 'About',
   join: 'Become a Volunteer',
   lab: 'Safety lab',
+  ops: 'Smart Warmth Operations',
+  intelligence: 'Warmth Intelligence',
+  rescue: 'Donation Rescue Center',
+  passports: 'Digital Blanket Passports',
+  passport: 'Passport',
+  radar: 'Warmth Recovery Radar',
+  impact: 'Impact',
+  settings: 'Settings',
+  profile: 'My profile',
 };
 
 export function App() {
@@ -36,7 +54,7 @@ export function App() {
   const page = route.page in TITLES ? route.page : 'home';
 
   useEffect(() => {
-    document.title = `${route.param ? 'Pickup' : TITLES[page]} · Blanket Run`;
+    document.title = `${route.param && page === 'pickups' ? 'Pickup' : TITLES[page]} · Blanket Run`;
   }, [page, route.param]);
 
   return (
@@ -64,6 +82,15 @@ export function App() {
                 {page === 'about' && <About />}
                 {page === 'join' && <Join />}
                 {page === 'lab' && <Lab />}
+                {page === 'ops' && <SmartOps />}
+                {page === 'intelligence' && <Intelligence />}
+                {page === 'rescue' && <Rescue />}
+                {page === 'passports' && <Passports />}
+                {page === 'passport' && route.param && <Passport id={route.param} />}
+                {page === 'radar' && <Radar />}
+                {page === 'impact' && <Impact />}
+                {page === 'settings' && <Settings />}
+                {page === 'profile' && <Profile />}
               </Suspense>
             </motion.div>
           </AnimatePresence>
@@ -117,7 +144,8 @@ function Footer() {
       <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 md:grid-cols-[1.4fr_1fr_1fr]">
         <div>
           <Brand />
-          <p className="mt-3 max-w-sm text-sm text-earth-soft">Connecting winter donations, caring volunteers, and shelters that need a little extra warmth.</p>
+          <p className="mt-3 max-w-sm text-sm text-earth-soft">Turning every donation into a little more warmth.</p>
+          <p className="mt-1 max-w-sm text-xs text-earth-faint">No blanket forgotten. No donation wasted. No shelter left unnoticed.</p>
         </div>
         <nav aria-label="Footer">
           <h2 className="font-display text-sm font-extrabold">Explore</h2>

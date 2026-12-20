@@ -29,7 +29,10 @@ import {
   type Activity,
   type ActivitySeverity,
   type Actor,
+  type Availability,
   type Bundle,
+  type BundleEvent,
+  type BundleEventType,
   type Claim,
   type ClaimStatus,
   type CollectionPoint,
@@ -40,9 +43,15 @@ import {
   type OpResult,
   type Shelter,
   type ShelterNeed,
+  type Settings,
   type Urgency,
+  type VolunteerProfile,
   ACTIVE_CLAIM_STATUSES,
   CLAIM_HOLD_MINUTES,
+  CONDITION_LABEL,
+  DEFAULT_SETTINGS,
+  DISPATCHABLE_CONDITIONS,
+  URGENCY_WEIGHT,
   bundleMatchesNeed,
   isActiveClaim,
   kindLabel,
@@ -52,6 +61,15 @@ import {
 } from './domain';
 import { type PutItem, type Store, type TxItem, type UpdateItem, TransactionCancelled } from './store';
 import { buildSeed } from './seed';
+import { findIdle } from './radar';
+
+/** An outbound alert (Amazon SNS in the cloud). Best-effort: never fails an operation. */
+export interface Notice {
+  subject: string;
+  message: string;
+  audience: 'ADMINS' | 'VOLUNTEERS';
+  kind: string;
+}
 
 export interface OpContext {
   store: Store;
@@ -60,6 +78,8 @@ export interface OpContext {
   enforceRoles?: boolean;
   now?: () => Date;
   newId?: () => string;
+  /** Delivers alerts (SNS in Lambda). Failures are swallowed and logged. */
+  notify?: (n: Notice) => Promise<void>;
 }
 
 const MAX_ATTEMPTS = 4;
@@ -126,6 +146,51 @@ function update(
     increment: { version: 1, ...(opts.increment ?? {}) },
     condition: opts.condition,
   };
+}
+
+/** Append one entry to a bundle's Digital Blanket Passport (goes in the same transaction as the change). */
+function passport(
+  ctx: OpContext,
+  bundle: Pick<Bundle, 'id' | 'label' | 'collectionPointId'> & { isDemo?: boolean | null },
+  type: BundleEventType,
+  opts: { location: string; prev?: string | null; next?: string | null; claimId?: string | null; note?: string | null },
+): PutItem {
+  const at = nowIso(ctx);
+  const ev: BundleEvent = {
+    id: newId(ctx),
+    bundleId: bundle.id,
+    bundleLabel: bundle.label,
+    collectionPointId: bundle.collectionPointId,
+    claimId: opts.claimId ?? null,
+    type,
+    actorId: ctx.actor.id,
+    actorName: ctx.actor.name,
+    location: opts.location,
+    prevStatus: opts.prev ?? null,
+    newStatus: opts.next ?? null,
+    note: opts.note ?? null,
+    createdAt: at,
+    updatedAt: at,
+  };
+  return { type: 'put', table: 'BundleEvent', item: ev as unknown as PutItem['item'], condition: { exists: false } };
+}
+
+async function safeNotify(ctx: OpContext, n: Notice) {
+  if (!ctx.notify) return;
+  try {
+    await ctx.notify(n);
+  } catch (err) {
+    console.warn('notification failed (operation still succeeded)', err);
+  }
+}
+
+async function pointName(ctx: OpContext, id: string): Promise<string> {
+  return (await ctx.store.get<CollectionPoint>('CollectionPoint', id))?.name ?? 'the collection point';
+}
+
+export async function loadSettings(store: Store): Promise<Settings> {
+  const s = await store.get<Settings>('Setting', 'global');
+  return s ? { ...DEFAULT_SETTINGS, ...s, weights: { ...DEFAULT_SETTINGS.weights, ...(s.weights ?? {}) } } : DEFAULT_SETTINGS;
 }
 
 async function logOnly(ctx: OpContext, type: string, severity: ActivitySeverity, message: string, refId?: string) {
@@ -196,6 +261,13 @@ export async function claimBundle(ctx: OpContext, input: ClaimBundleInput): Prom
     if (!need || need.status !== 'OPEN') {
       return result(ctx, op, false, 'NEED_CLOSED', 'That shelter request is no longer open. Pick another shelter.', input.needId, { need });
     }
+    if (!DISPATCHABLE_CONDITIONS.includes(bundle.condition)) {
+      return result(ctx, op, false, 'UNSUITABLE', `${bundle.label} is marked "${CONDITION_LABEL[bundle.condition] ?? bundle.condition}" and cannot be dispatched until a manager clears it.`, bundle.id);
+    }
+    const profile = await ctx.store.get<VolunteerProfile>('VolunteerProfile', ctx.actor.id);
+    if (profile?.capacity && bundle.quantity > profile.capacity) {
+      return result(ctx, op, false, 'OVER_CAPACITY', `${bundle.label} has ${bundle.quantity} pieces, more than the ${profile.capacity} you said you can carry. Update your profile or pick a smaller bundle.`, bundle.id);
+    }
     if (!bundleMatchesNeed(bundle, need)) {
       return result(ctx, op, false, 'MISMATCH', `This bundle has ${kindLabel(bundle.kind, bundle.fit)}, but the shelter asked for ${kindLabel(need.kind, need.fit)}.`, input.needId);
     }
@@ -224,15 +296,18 @@ export async function claimBundle(ctx: OpContext, input: ClaimBundleInput): Prom
       expiresAt,
       pickedUpAt: null,
       deliveredAt: null,
+      originalShelterId: need.shelterId,
+      rerouteCount: 0,
+      handoverCount: 0,
       createdAt: at,
       updatedAt: at,
       version: 1,
     };
-    const sName = await shelterName(ctx, need.shelterId);
+    const [sName, pName] = await Promise.all([shelterName(ctx, need.shelterId), pointName(ctx, bundle.collectionPointId)]);
 
     const tx: TxItem[] = [
       // [0] the bundle must still be AVAILABLE and unchanged since we read it
-      update(ctx, 'Bundle', bundle.id, { status: 'CLAIMED', activeClaimId: claimId, claimedByName: ctx.actor.name }, {
+      update(ctx, 'Bundle', bundle.id, { status: 'CLAIMED', activeClaimId: claimId, claimedByName: ctx.actor.name, allocatedNeedId: null, allocatedByName: null, allocatedAt: null }, {
         condition: { equals: { status: 'AVAILABLE', version: bundle.version } },
       }),
       // [1] the need must be unchanged since we computed `pledge` from it
@@ -243,6 +318,7 @@ export async function claimBundle(ctx: OpContext, input: ClaimBundleInput): Prom
       // [2] the claim id must be new
       { type: 'put', table: 'Claim', item: claim as unknown as PutItem['item'], condition: { exists: false } },
       activity(ctx, 'CLAIM', 'SUCCESS', `${ctx.actor.name} claimed ${bundle.label} (${kindLabel(bundle.kind, bundle.fit, bundle.quantity)}) for ${sName}.`, claimId),
+      passport(ctx, bundle, 'VOLUNTEER_ASSIGNED', { location: pName, prev: 'AVAILABLE', next: 'CLAIMED', claimId, note: `Destination: ${sName}` }),
     ];
 
     try {
@@ -298,7 +374,7 @@ export async function releaseClaim(ctx: OpContext, input: ReleaseClaimInput, fin
         : `${ctx.actor.name} released ${label} back to stock${why}.`;
 
     const tx: TxItem[] = [
-      update(ctx, 'Claim', claim.id, { status: final, alert: null, alertMessage: null, suggestedNeedId: null }, {
+      update(ctx, 'Claim', claim.id, { status: final, alert: null, alertMessage: null, suggestedNeedId: null, handoverStatus: null, handoverToId: null, handoverToName: null }, {
         condition: { equals: { status: claim.status, version: claim.version } },
       }),
       update(ctx, 'Bundle', claim.bundleId, { status: 'AVAILABLE', activeClaimId: null, claimedByName: null }, {
@@ -307,6 +383,9 @@ export async function releaseClaim(ctx: OpContext, input: ReleaseClaimInput, fin
       update(ctx, 'ShelterNeed', claim.needId, {}, { increment: { pledged: -claim.pledged }, condition: { exists: true } }),
       activity(ctx, final === 'EXPIRED' ? 'EXPIRED' : 'RELEASE', final === 'EXPIRED' ? 'WARNING' : 'INFO', msg, claim.id),
     ];
+    if (bundle) {
+      tx.push(passport(ctx, bundle, final === 'EXPIRED' ? 'EXPIRED' : 'RELEASED', { location: await pointName(ctx, bundle.collectionPointId), prev: claim.status, next: 'AVAILABLE', claimId: claim.id, note: input.reason ?? null }));
+    }
     try {
       await ctx.store.transact(tx);
       return result(ctx, op, true, final, final === 'EXPIRED' ? 'Hold expired; bundle returned to stock.' : 'Bundle returned to stock.', claim.id);
@@ -335,6 +414,7 @@ export async function markPickedUp(ctx: OpContext, input: { claimId: string }): 
       update(ctx, 'Claim', claim.id, { status: 'PICKED_UP', pickedUpAt: nowIso(ctx) }, { condition: { equals: { status: 'CLAIMED', version: claim.version } } }),
       update(ctx, 'Bundle', claim.bundleId, { status: 'IN_TRANSIT' }, { condition: { equals: { activeClaimId: claim.id } } }),
       activity(ctx, 'PICKUP', 'INFO', `${ctx.actor.name} picked up ${bundle?.label ?? 'a bundle'} and is heading to ${sName}.`, claim.id),
+      ...(bundle ? [passport(ctx, bundle, 'PICKUP_CONFIRMED', { location: await pointName(ctx, bundle.collectionPointId), prev: 'CLAIMED', next: 'PICKED_UP', claimId: claim.id })] : []),
     ]);
     return result(ctx, op, true, 'PICKED_UP', `Picked up. Head to ${sName}.`, claim.id);
   } catch (err) {
@@ -367,6 +447,7 @@ export async function confirmDelivery(ctx: OpContext, input: ConfirmDeliveryInpu
     const bundle = await ctx.store.get<Bundle>('Bundle', claim.bundleId);
     const sName = await shelterName(ctx, claim.shelterId);
     const kind = bundle ? kindLabel(bundle.kind, bundle.fit, delivered) : `${delivered} items`;
+    const stockField = need.kind === 'BLANKET' ? 'currentBlankets' : 'currentJackets';
 
     try {
       await ctx.store.transact([
@@ -375,8 +456,12 @@ export async function confirmDelivery(ctx: OpContext, input: ConfirmDeliveryInpu
         }),
         update(ctx, 'Bundle', claim.bundleId, { status: 'DELIVERED' }, { condition: { equals: { activeClaimId: claim.id } } }),
         update(ctx, 'ShelterNeed', need.id, { fulfilled, pledged, status }, { condition: { equals: { version: need.version } } }),
-        activity(ctx, 'DELIVERY', 'SUCCESS', `${ctx.actor.name} delivered ${kind} to ${sName}.${status === 'FILLED' ? ' That request is now filled!' : ''}`, claim.id),
+        // The shelter's own inventory grows by what was handed over (feeds the Warmth Intelligence Engine).
+        update(ctx, 'Shelter', claim.shelterId, {}, { increment: { [stockField]: delivered } }),
+        activity(ctx, 'DELIVERY', 'SUCCESS', `${ctx.actor.name} delivered ${kind} to ${sName}.${status === 'FILLED' ? ' That request is now filled!' : ''}${claim.rerouteCount || claim.handoverCount ? ' A rescued delivery!' : ''}`, claim.id),
+        ...(bundle ? [passport(ctx, bundle, 'DELIVERED', { location: sName, prev: claim.status, next: 'DELIVERED', claimId: claim.id, note: `${delivered} of ${claim.quantity} pieces handed over` })] : []),
       ]);
+      await safeNotify(ctx, { kind: 'DELIVERED', audience: 'ADMINS', subject: `Delivered to ${sName}`, message: `${ctx.actor.name} delivered ${kind} to ${sName}.` });
       return result(ctx, op, true, 'DELIVERED', `Delivered ${kind} to ${sName}. Thank you!`, claim.id);
     } catch (err) {
       if (err instanceof TransactionCancelled) continue;
@@ -416,14 +501,20 @@ export async function rerouteClaim(ctx: OpContext, input: RerouteClaimInput): Pr
 
     const newPledge = Math.min(claim.quantity, remaining);
     const [fromName, toName] = await Promise.all([shelterName(ctx, claim.shelterId), shelterName(ctx, target.shelterId)]);
+    const override = claim.volunteerId !== ctx.actor.id;
     try {
       await ctx.store.transact([
-        update(ctx, 'Claim', claim.id, { needId: target.id, shelterId: target.shelterId, pledged: newPledge, alert: null, alertMessage: null, suggestedNeedId: null }, {
-          condition: { equals: { version: claim.version } },
-        }),
+        update(
+          ctx,
+          'Claim',
+          claim.id,
+          { needId: target.id, shelterId: target.shelterId, pledged: newPledge, alert: null, alertMessage: null, suggestedNeedId: null, originalShelterId: claim.originalShelterId ?? claim.shelterId },
+          { increment: { rerouteCount: 1 }, condition: { equals: { version: claim.version } } },
+        ),
         update(ctx, 'ShelterNeed', claim.needId, {}, { increment: { pledged: -claim.pledged }, condition: { exists: true } }),
         update(ctx, 'ShelterNeed', target.id, {}, { increment: { pledged: newPledge }, condition: { equals: { status: 'OPEN', version: target.version } } }),
-        activity(ctx, 'REROUTE', 'INFO', `${ctx.actor.name} rerouted ${bundle.label} from ${fromName} to ${toName}.`, claim.id),
+        activity(ctx, 'REROUTE', 'INFO', `${ctx.actor.name}${override ? ' (administrator override)' : ''} rerouted ${bundle.label} from ${fromName} to ${toName}.`, claim.id),
+        passport(ctx, bundle, 'REROUTED', { location: claim.status === 'PICKED_UP' ? 'On the road' : await pointName(ctx, bundle.collectionPointId), prev: fromName, next: toName, claimId: claim.id, note: override ? 'Administrator override' : 'Approved by the volunteer' }),
       ]);
       return result(ctx, op, true, 'REROUTED', `Rerouted to ${toName}. ${newPledge} items count toward their request.`, claim.id);
     } catch (err) {
@@ -441,10 +532,13 @@ export async function acknowledgeAlert(ctx: OpContext, input: { claimId: string 
   if (!canActOnClaim(ctx, claim)) return result(ctx, op, false, 'FORBIDDEN', `This pickup belongs to ${claim.volunteerName}.`, claim.id);
   if (!claim.alert) return result(ctx, op, true, 'NO_ALERT', 'Nothing to acknowledge.', claim.id);
   const sName = await shelterName(ctx, claim.shelterId);
+  const bundle = await ctx.store.get<Bundle>('Bundle', claim.bundleId);
+  const declined = claim.alert === 'REROUTE_PROPOSED';
   try {
     await ctx.store.transact([
       update(ctx, 'Claim', claim.id, { alert: null, alertMessage: null, suggestedNeedId: null }, { condition: { equals: { version: claim.version } } }),
-      activity(ctx, 'ACK', 'INFO', `${ctx.actor.name} will deliver to ${sName} anyway (spare stock is welcome).`, claim.id),
+      activity(ctx, 'ACK', 'INFO', declined ? `${ctx.actor.name} declined the proposed reroute and continues to ${sName}.` : `${ctx.actor.name} will deliver to ${sName} anyway (spare stock is welcome).`, claim.id),
+      ...(bundle ? [passport(ctx, bundle, 'REROUTE_PROPOSED', { location: sName, next: 'DECLINED', claimId: claim.id, note: `Volunteer kept the destination ${sName}` })] : []),
     ]);
     return result(ctx, op, true, 'ACKNOWLEDGED', `Okay, continuing to ${sName}.`, claim.id);
   } catch (err) {
@@ -529,6 +623,8 @@ export async function updateNeed(ctx: OpContext, input: UpdateNeedInput): Promis
             condition: { oneOf: { status: ACTIVE_CLAIM_STATUSES as unknown[] } },
           }),
         );
+        const b = await ctx.store.get<Bundle>('Bundle', c.bundleId);
+        if (b) tx.push(passport(ctx, b, 'REROUTE_PROPOSED', { location: c.status === 'PICKED_UP' ? 'On the road' : 'At the collection point', prev: sName, next: best?.shelter.name ?? null, claimId: c.id, note: 'Shelter needs changed; waiting for the volunteer to approve' }));
       }
     }
     // Requests went back up → clear stale alerts on this need.
@@ -549,6 +645,9 @@ export async function updateNeed(ctx: OpContext, input: UpdateNeedInput): Promis
 
     try {
       await ctx.store.transact(tx);
+      if (toFlag.length) {
+        await safeNotify(ctx, { kind: 'REROUTE_SUGGESTED', audience: 'VOLUNTEERS', subject: `${sName} changed its request`, message: `${toFlag.map((c) => c.volunteerName).join(', ')}: your delivery may no longer be needed. Open Blanket Run to approve a reroute.` });
+      }
       return result(ctx, op, true, 'UPDATED', `Request saved.${flagNote}`, need.id, { flaggedClaims: toFlag.map((c) => c.id) });
     } catch (err) {
       if (err instanceof TransactionCancelled) continue; // a volunteer claimed/released meanwhile → recompute
@@ -596,6 +695,9 @@ export async function createNeed(ctx: OpContext, input: CreateNeedInput): Promis
     { type: 'put', table: 'ShelterNeed', item: need as unknown as PutItem['item'], condition: { exists: false } },
     activity(ctx, 'NEED_NEW', input.urgency === 'CRITICAL' ? 'WARNING' : 'INFO', `${shelter.name} asked for ${kindLabel(input.kind, input.fit, requested)} (${input.urgency.toLowerCase()} urgency).`, need.id),
   ]);
+  if (input.urgency === 'CRITICAL') {
+    await safeNotify(ctx, { kind: 'CRITICAL_REQUEST', audience: 'VOLUNTEERS', subject: `Critical: ${shelter.name}`, message: `${shelter.name} urgently needs ${kindLabel(input.kind, input.fit, requested)}.` });
+  }
   return result(ctx, op, true, 'CREATED', 'Request posted. Volunteers can see it now.', need.id, { need });
 }
 
@@ -607,6 +709,7 @@ export interface AddBundleInput {
   condition: Condition;
   label?: string | null;
   notes?: string | null;
+  sizes?: string | null;
 }
 
 export async function addBundle(ctx: OpContext, input: AddBundleInput): Promise<OpResult> {
@@ -615,6 +718,8 @@ export async function addBundle(ctx: OpContext, input: AddBundleInput): Promise<
   if (denied) return denied;
   const point = await ctx.store.get<CollectionPoint>('CollectionPoint', input.collectionPointId);
   if (!point) return result(ctx, op, false, 'NOT_FOUND', 'Collection point not found.', input.collectionPointId);
+  if (!CONDITION_LABEL[input.condition]) return result(ctx, op, false, 'INVALID', 'Unknown condition.', null);
+  if (!Number.isFinite(input.quantity) || input.quantity < 1 || input.quantity > 200) return result(ctx, op, false, 'INVALID', 'Quantity must be between 1 and 200.', null);
   const quantity = Math.max(1, Math.round(input.quantity));
   const at = nowIso(ctx);
   const id = newId(ctx);
@@ -628,6 +733,7 @@ export async function addBundle(ctx: OpContext, input: AddBundleInput): Promise<
     quantity,
     condition: input.condition,
     notes: input.notes ?? null,
+    sizes: input.sizes?.trim() || null,
     status: 'AVAILABLE',
     activeClaimId: null,
     claimedByName: null,
@@ -638,8 +744,584 @@ export async function addBundle(ctx: OpContext, input: AddBundleInput): Promise<
   await ctx.store.transact([
     { type: 'put', table: 'Bundle', item: bundle as unknown as PutItem['item'], condition: { exists: false } },
     activity(ctx, 'INTAKE', 'INFO', `${ctx.actor.name} logged ${label}: ${kindLabel(input.kind, input.fit, quantity)} at ${point.name}.`, id),
+    passport(ctx, bundle, 'REGISTERED', { location: point.name, next: 'AVAILABLE', note: `${kindLabel(input.kind, input.fit, quantity)}, ${CONDITION_LABEL[input.condition].toLowerCase()}` }),
   ]);
   return result(ctx, op, true, 'ADDED', `${label} added to ${point.name}.`, id, { bundle });
+}
+
+// ===========================================================================
+// DIGITAL BLANKET PASSPORT — inventory corrections on a single bundle
+// ===========================================================================
+
+export interface ReviseBundleInput {
+  bundleId: string;
+  quantity?: number | null;
+  condition?: Condition | null;
+  sizes?: string | null;
+  notes?: string | null;
+}
+
+export async function reviseBundle(ctx: OpContext, input: ReviseBundleInput): Promise<OpResult> {
+  const op = 'reviseBundle';
+  const denied = requireStockManager(ctx, op);
+  if (denied) return denied;
+  const bundle = await ctx.store.get<Bundle>('Bundle', input.bundleId);
+  if (!bundle) return result(ctx, op, false, 'NOT_FOUND', 'Bundle not found.', input.bundleId);
+  if (bundle.status !== 'AVAILABLE') return result(ctx, op, false, 'INVALID_STATE', `${bundle.label} is ${bundle.status.toLowerCase()} and cannot be edited until it is back in storage.`, bundle.id);
+  if (input.condition && !CONDITION_LABEL[input.condition]) return result(ctx, op, false, 'INVALID', 'Unknown condition.', bundle.id);
+  if (input.quantity != null && (!Number.isFinite(input.quantity) || input.quantity < 1 || input.quantity > 200)) {
+    return result(ctx, op, false, 'INVALID', 'Quantity must be between 1 and 200.', bundle.id);
+  }
+  const set: Record<string, unknown> = {};
+  const changes: string[] = [];
+  if (input.quantity != null && Math.round(input.quantity) !== bundle.quantity) {
+    set.quantity = Math.round(input.quantity);
+    changes.push(`count ${bundle.quantity} → ${set.quantity}`);
+  }
+  if (input.condition && input.condition !== bundle.condition) {
+    set.condition = input.condition;
+    changes.push(`condition ${CONDITION_LABEL[bundle.condition]} → ${CONDITION_LABEL[input.condition]}`);
+    // Unsuitable stock can no longer be allocated to a shelter.
+    if (!DISPATCHABLE_CONDITIONS.includes(input.condition)) Object.assign(set, { allocatedNeedId: null, allocatedByName: null, allocatedAt: null });
+  }
+  if (input.sizes !== undefined && (input.sizes ?? '') !== (bundle.sizes ?? '')) {
+    set.sizes = input.sizes?.trim() || null;
+    changes.push('sizes updated');
+  }
+  if (input.notes !== undefined && (input.notes ?? '') !== (bundle.notes ?? '')) set.notes = input.notes?.trim() || null;
+  const pName = await pointName(ctx, bundle.collectionPointId);
+  const type: BundleEventType = set.condition ? 'CONDITION_CHANGED' : 'VERIFIED';
+  const note = changes.length ? changes.join(', ') : 'Count and condition checked';
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Bundle', bundle.id, set, { condition: { equals: { status: 'AVAILABLE', version: bundle.version } } }),
+      passport(ctx, bundle, type, { location: pName, prev: bundle.condition, next: (set.condition as string) ?? bundle.condition, note }),
+      activity(ctx, 'INVENTORY', set.condition === 'DAMAGED' ? 'WARNING' : 'INFO', `${ctx.actor.name} ${changes.length ? `updated ${bundle.label} (${note})` : `verified ${bundle.label}`} at ${pName}.`, bundle.id),
+    ]);
+    return result(ctx, op, true, changes.length ? 'UPDATED' : 'VERIFIED', changes.length ? `${bundle.label} updated: ${note}.` : `${bundle.label} verified.`, bundle.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', `${bundle.label} changed a moment ago (maybe just claimed). Refresh and try again.`, bundle.id);
+    throw err;
+  }
+}
+
+// ===========================================================================
+// WARMTH RECOVERY RADAR — administrator turns a recommendation into a pickup
+// ===========================================================================
+
+export async function allocateBundle(ctx: OpContext, input: { bundleId: string; needId?: string | null }): Promise<OpResult> {
+  const op = 'allocateBundle';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const bundle = await ctx.store.get<Bundle>('Bundle', input.bundleId);
+  if (!bundle) return result(ctx, op, false, 'NOT_FOUND', 'Bundle not found.', input.bundleId);
+  if (bundle.status !== 'AVAILABLE') return bundleTaken(ctx, bundle, false);
+  if (!DISPATCHABLE_CONDITIONS.includes(bundle.condition)) return result(ctx, op, false, 'UNSUITABLE', `${bundle.label} is not suitable for dispatch.`, bundle.id);
+  const pName = await pointName(ctx, bundle.collectionPointId);
+
+  if (!input.needId) {
+    await ctx.store.transact([
+      update(ctx, 'Bundle', bundle.id, { allocatedNeedId: null, allocatedByName: null, allocatedAt: null }, { condition: { equals: { status: 'AVAILABLE', version: bundle.version } } }),
+      activity(ctx, 'ALLOCATION', 'INFO', `${ctx.actor.name} withdrew the pickup opportunity for ${bundle.label}.`, bundle.id),
+    ]);
+    return result(ctx, op, true, 'UNALLOCATED', 'Pickup opportunity withdrawn.', bundle.id);
+  }
+  const need = await ctx.store.get<ShelterNeed>('ShelterNeed', input.needId);
+  if (!need || need.status !== 'OPEN') return result(ctx, op, false, 'NEED_CLOSED', 'That request is no longer open.', input.needId);
+  if (!bundleMatchesNeed(bundle, need)) return result(ctx, op, false, 'MISMATCH', 'That shelter needs a different kind of item.', input.needId);
+  // Reserved stock cannot be promised twice: count other allocations to the same request.
+  const allocatedElsewhere = (await ctx.store.scan<Bundle>('Bundle'))
+    .filter((b) => b.id !== bundle.id && b.status === 'AVAILABLE' && b.allocatedNeedId === need.id)
+    .reduce((t, b) => t + b.quantity, 0);
+  if (remainingOf(need) - allocatedElsewhere <= 0) {
+    return result(ctx, op, false, 'NEED_FULL', 'Enough is already allocated or on the way to that request.', need.id);
+  }
+  const sName = await shelterName(ctx, need.shelterId);
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Bundle', bundle.id, { allocatedNeedId: need.id, allocatedByName: ctx.actor.name, allocatedAt: nowIso(ctx) }, { condition: { equals: { status: 'AVAILABLE', version: bundle.version } } }),
+      passport(ctx, bundle, 'PREPARED', { location: pName, prev: 'AVAILABLE', next: 'AVAILABLE', note: `Allocated to ${sName} by ${ctx.actor.name}` }),
+      activity(ctx, 'ALLOCATION', 'SUCCESS', `${ctx.actor.name} created a pickup opportunity: ${bundle.label} (${kindLabel(bundle.kind, bundle.fit, bundle.quantity)}) from ${pName} to ${sName}.`, bundle.id),
+    ]);
+    await safeNotify(ctx, { kind: 'PICKUP_OPPORTUNITY', audience: 'VOLUNTEERS', subject: `New pickup: ${pName} → ${sName}`, message: `${kindLabel(bundle.kind, bundle.fit, bundle.quantity)} are ready to go from ${pName} to ${sName}. Claim it in Blanket Run.` });
+    return result(ctx, op, true, 'ALLOCATED', `Pickup opportunity created: ${bundle.label} → ${sName}.`, bundle.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', `${bundle.label} changed a moment ago. Refresh and try again.`, bundle.id);
+    throw err;
+  }
+}
+
+// ===========================================================================
+// Pickup progress: in transit
+// ===========================================================================
+
+export async function markInTransit(ctx: OpContext, input: { claimId: string }): Promise<OpResult> {
+  const op = 'markInTransit';
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  if (!canActOnClaim(ctx, claim)) return result(ctx, op, false, 'FORBIDDEN', `This pickup belongs to ${claim.volunteerName}.`, claim.id);
+  if (claim.status !== 'PICKED_UP') return result(ctx, op, false, 'INVALID_STATE', 'Confirm the pickup first.', claim.id);
+  if (claim.inTransitAt) return result(ctx, op, true, 'IN_TRANSIT', 'Already on the way.', claim.id);
+  const bundle = await ctx.store.get<Bundle>('Bundle', claim.bundleId);
+  const sName = await shelterName(ctx, claim.shelterId);
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, { inTransitAt: nowIso(ctx) }, { condition: { equals: { status: 'PICKED_UP', version: claim.version } } }),
+      ...(bundle ? [passport(ctx, bundle, 'IN_TRANSIT', { location: 'On the road', prev: 'PICKED_UP', next: 'IN_TRANSIT', claimId: claim.id, note: `Heading to ${sName}` })] : []),
+      activity(ctx, 'TRANSIT', 'INFO', `${ctx.actor.name} is on the way to ${sName} with ${bundle?.label ?? 'a bundle'}.`, claim.id),
+    ]);
+    return result(ctx, op, true, 'IN_TRANSIT', `On the way to ${sName}. Drive safe!`, claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'This pickup changed a moment ago. Refresh and try again.', claim.id);
+    throw err;
+  }
+}
+
+// ===========================================================================
+// DONATION RESCUE NETWORK — reroute proposals and the handover relay
+// ===========================================================================
+
+/** Administrator proposes a new destination. Nothing moves until the volunteer approves. */
+export async function proposeReroute(ctx: OpContext, input: { claimId: string; needId: string; note?: string | null }): Promise<OpResult> {
+  const op = 'proposeReroute';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  if (!isActiveClaim(claim)) return result(ctx, op, false, 'ALREADY_CLOSED', `This pickup is already ${claim.status.toLowerCase()}.`, claim.id);
+  if (claim.needId === input.needId) return result(ctx, op, false, 'SAME_NEED', 'That is already the destination.', claim.id);
+  const [bundle, target] = await Promise.all([ctx.store.get<Bundle>('Bundle', claim.bundleId), ctx.store.get<ShelterNeed>('ShelterNeed', input.needId)]);
+  if (!bundle) return result(ctx, op, false, 'NOT_FOUND', 'Bundle not found.', claim.bundleId);
+  if (!target || target.status !== 'OPEN' || remainingOf(target) <= 0) return result(ctx, op, false, 'NEED_CLOSED', 'That request is closed or already covered.', input.needId);
+  if (!bundleMatchesNeed(bundle, target)) return result(ctx, op, false, 'MISMATCH', 'That shelter needs a different kind of item.', input.needId);
+  const [fromName, toName] = await Promise.all([shelterName(ctx, claim.shelterId), shelterName(ctx, target.shelterId)]);
+  const message = `${ctx.actor.name} suggests taking ${bundle.label} to ${toName} instead of ${fromName}: ${toName} still needs ${remainingOf(target)} (${target.urgency.toLowerCase()} urgency).${input.note ? ` Note: ${input.note}` : ''} Approve or keep your current destination.`;
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, { alert: 'REROUTE_PROPOSED', alertMessage: message, suggestedNeedId: target.id }, { condition: { equals: { version: claim.version } } }),
+      passport(ctx, bundle, 'REROUTE_PROPOSED', { location: claim.status === 'PICKED_UP' ? 'On the road' : await pointName(ctx, bundle.collectionPointId), prev: fromName, next: toName, claimId: claim.id, note: `Proposed by ${ctx.actor.name}; waiting for ${claim.volunteerName}` }),
+      activity(ctx, 'REROUTE_PROPOSED', 'WARNING', `${ctx.actor.name} proposed rerouting ${claim.volunteerName}'s ${bundle.label} from ${fromName} to ${toName}. Waiting for approval.`, claim.id),
+    ]);
+    await safeNotify(ctx, { kind: 'REROUTE_PROPOSED', audience: 'VOLUNTEERS', subject: `Reroute suggested for ${bundle.label}`, message });
+    return result(ctx, op, true, 'PROPOSED', `Proposal sent to ${claim.volunteerName}. Nothing changes until they approve.`, claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'This pickup changed a moment ago. Refresh and try again.', claim.id);
+    throw err;
+  }
+}
+
+export async function requestHandover(ctx: OpContext, input: { claimId: string; note?: string | null }): Promise<OpResult> {
+  const op = 'requestHandover';
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  if (!canActOnClaim(ctx, claim)) return result(ctx, op, false, 'FORBIDDEN', `Only ${claim.volunteerName} can hand this pickup over.`, claim.id);
+  if (!isActiveClaim(claim)) return result(ctx, op, false, 'ALREADY_CLOSED', `This pickup is already ${claim.status.toLowerCase()}.`, claim.id);
+  if (claim.handoverStatus) return result(ctx, op, false, 'HANDOVER_OPEN', 'A handover is already in progress for this pickup.', claim.id);
+  const bundle = await ctx.store.get<Bundle>('Bundle', claim.bundleId);
+  const note = input.note?.trim().slice(0, 200) || null;
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, { handoverStatus: 'REQUESTED', handoverNote: note, handoverRequestedAt: nowIso(ctx), handoverToId: null, handoverToName: null }, {
+        condition: { equals: { version: claim.version, handoverStatus: null } },
+      }),
+      ...(bundle ? [passport(ctx, bundle, 'HANDOVER_REQUESTED', { location: claim.status === 'PICKED_UP' ? 'On the road' : await pointName(ctx, bundle.collectionPointId), prev: claim.volunteerName, next: 'Looking for a volunteer', claimId: claim.id, note })] : []),
+      activity(ctx, 'HANDOVER_REQUESTED', 'WARNING', `${claim.volunteerName} can't finish ${bundle?.label ?? 'a pickup'} and asked for a Rescue Relay handover.${note ? ` “${note}”` : ''}`, claim.id),
+    ]);
+    await safeNotify(ctx, { kind: 'HANDOVER_REQUESTED', audience: 'VOLUNTEERS', subject: `Handover needed: ${bundle?.label ?? 'a pickup'}`, message: `${claim.volunteerName} needs someone to take over ${bundle ? kindLabel(bundle.kind, bundle.fit, bundle.quantity) : 'a delivery'}. Accept it in Blanket Run.` });
+    return result(ctx, op, true, 'HANDOVER_REQUESTED', 'Handover requested. Nearby available volunteers have been notified.', claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'This pickup changed a moment ago. Refresh and try again.', claim.id);
+    throw err;
+  }
+}
+
+/** First volunteer to accept wins; a second simultaneous accept is rejected by the condition. */
+export async function acceptHandover(ctx: OpContext, input: { claimId: string }): Promise<OpResult> {
+  const op = 'acceptHandover';
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  if (claim.volunteerId === ctx.actor.id) return result(ctx, op, false, 'INVALID', 'You already hold this pickup.', claim.id);
+  if (!isActiveClaim(claim) || claim.handoverStatus !== 'REQUESTED') {
+    return result(ctx, op, false, 'HANDOVER_TAKEN', claim.handoverToName ? `${claim.handoverToName} already accepted this handover.` : 'This handover is no longer open.', claim.id);
+  }
+  const profile = await ctx.store.get<VolunteerProfile>('VolunteerProfile', ctx.actor.id);
+  if (profile?.capacity && claim.quantity > profile.capacity) {
+    return result(ctx, op, false, 'OVER_CAPACITY', `This bundle has ${claim.quantity} pieces, more than your capacity of ${profile.capacity}.`, claim.id);
+  }
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, { handoverStatus: 'ACCEPTED', handoverToId: ctx.actor.id, handoverToName: ctx.actor.name }, {
+        condition: { equals: { version: claim.version, handoverStatus: 'REQUESTED' } },
+      }),
+      activity(ctx, 'HANDOVER_ACCEPTED', 'INFO', `${ctx.actor.name} offered to take over ${claim.volunteerName}'s pickup. Waiting for ${claim.volunteerName} to confirm the transfer.`, claim.id),
+    ]);
+    return result(ctx, op, true, 'HANDOVER_ACCEPTED', `Thanks! ${claim.volunteerName} will confirm the transfer, then it's yours.`, claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) {
+      const fresh = await ctx.store.get<Claim>('Claim', claim.id);
+      return result(ctx, op, false, 'HANDOVER_TAKEN', fresh?.handoverToName ? `${fresh.handoverToName} accepted this handover first.` : 'This handover changed a moment ago.', claim.id);
+    }
+    throw err;
+  }
+}
+
+/** The original volunteer (or an administrator) confirms; the new volunteer becomes responsible. */
+export async function confirmHandover(ctx: OpContext, input: { claimId: string }): Promise<OpResult> {
+  const op = 'confirmHandover';
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  if (!canActOnClaim(ctx, claim)) return result(ctx, op, false, 'FORBIDDEN', `Only ${claim.volunteerName} or an administrator can confirm this transfer.`, claim.id);
+  if (claim.handoverStatus !== 'ACCEPTED' || !claim.handoverToId || !claim.handoverToName) return result(ctx, op, false, 'INVALID_STATE', 'Nobody has accepted this handover yet.', claim.id);
+  const bundle = await ctx.store.get<Bundle>('Bundle', claim.bundleId);
+  const from = claim.volunteerName;
+  const to = claim.handoverToName;
+  const previous = [claim.previousVolunteers, from].filter(Boolean).join(', ');
+  const set: Record<string, unknown> = {
+    volunteerId: claim.handoverToId,
+    volunteerName: to,
+    handoverStatus: null,
+    handoverToId: null,
+    handoverToName: null,
+    handoverNote: null,
+    previousVolunteers: previous,
+  };
+  // A fresh hold for the new volunteer if it has not been picked up yet.
+  if (claim.status === 'CLAIMED') set.expiresAt = new Date((ctx.now?.() ?? new Date()).getTime() + CLAIM_HOLD_MINUTES * 60_000).toISOString();
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, set, { increment: { handoverCount: 1 }, condition: { equals: { version: claim.version, handoverStatus: 'ACCEPTED' } } }),
+      update(ctx, 'Bundle', claim.bundleId, { claimedByName: to }, { condition: { equals: { activeClaimId: claim.id } } }),
+      ...(bundle ? [passport(ctx, bundle, 'HANDOVER', { location: claim.status === 'PICKED_UP' ? 'On the road' : await pointName(ctx, bundle.collectionPointId), prev: from, next: to, claimId: claim.id, note: `Rescue Relay: ${from} handed over to ${to}` })] : []),
+      activity(ctx, 'HANDOVER', 'SUCCESS', `Rescue Relay: ${from} handed ${bundle?.label ?? 'a pickup'} over to ${to}. The delivery continues.`, claim.id),
+    ]);
+    return result(ctx, op, true, 'HANDED_OVER', `${to} is now responsible for this delivery.`, claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'This pickup changed a moment ago. Refresh and try again.', claim.id);
+    throw err;
+  }
+}
+
+export async function cancelHandover(ctx: OpContext, input: { claimId: string }): Promise<OpResult> {
+  const op = 'cancelHandover';
+  const claim = await ctx.store.get<Claim>('Claim', input.claimId);
+  if (!claim) return result(ctx, op, false, 'NOT_FOUND', 'Pickup not found.', input.claimId);
+  const isAcceptor = claim.handoverToId === ctx.actor.id;
+  if (!canActOnClaim(ctx, claim) && !isAcceptor) return result(ctx, op, false, 'FORBIDDEN', 'You are not part of this handover.', claim.id);
+  if (!claim.handoverStatus) return result(ctx, op, true, 'NO_HANDOVER', 'No handover in progress.', claim.id);
+  // An acceptor who backs out puts the request back up; the owner cancelling ends it.
+  const backingOut = isAcceptor && claim.volunteerId !== ctx.actor.id;
+  const set = backingOut ? { handoverStatus: 'REQUESTED', handoverToId: null, handoverToName: null } : { handoverStatus: null, handoverToId: null, handoverToName: null, handoverNote: null };
+  try {
+    await ctx.store.transact([
+      update(ctx, 'Claim', claim.id, set, { condition: { equals: { version: claim.version } } }),
+      activity(ctx, 'HANDOVER_CANCELLED', 'INFO', backingOut ? `${ctx.actor.name} can no longer take over ${claim.volunteerName}'s pickup; the request is open again.` : `${ctx.actor.name} cancelled the handover request. ${claim.volunteerName} keeps the pickup.`, claim.id),
+    ]);
+    return result(ctx, op, true, 'HANDOVER_CANCELLED', 'Handover cancelled.', claim.id);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'This pickup changed a moment ago. Refresh and try again.', claim.id);
+    throw err;
+  }
+}
+
+// ===========================================================================
+// Volunteer profile (self-service; location only if the volunteer opts in)
+// ===========================================================================
+
+export interface UpsertProfileInput {
+  availability: Availability;
+  capacity: number;
+  area?: string | null;
+  shareLocation?: boolean | null;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+export async function upsertProfile(ctx: OpContext, input: UpsertProfileInput): Promise<OpResult> {
+  const op = 'upsertProfile';
+  if (!['AVAILABLE', 'BUSY', 'OFF_DUTY'].includes(input.availability)) return result(ctx, op, false, 'INVALID', 'Unknown availability.', ctx.actor.id);
+  if (!Number.isFinite(input.capacity) || input.capacity < 1 || input.capacity > 500) return result(ctx, op, false, 'INVALID', 'Capacity must be between 1 and 500 pieces.', ctx.actor.id);
+  const existing = await ctx.store.get<VolunteerProfile>('VolunteerProfile', ctx.actor.id);
+  const share = !!input.shareLocation;
+  const coord = (v: number | null | undefined, max: number) => (typeof v === 'number' && Math.abs(v) <= max ? Math.round(v * 1000) / 1000 : null);
+  const at = nowIso(ctx);
+  const profile: VolunteerProfile = {
+    id: ctx.actor.id,
+    name: ctx.actor.name,
+    availability: input.availability,
+    capacity: Math.round(input.capacity),
+    area: input.area?.trim().slice(0, 60) || null,
+    shareLocation: share,
+    // Rounded to ~100 m and dropped entirely when sharing is off.
+    lat: share ? coord(input.lat, 90) : null,
+    lng: share ? coord(input.lng, 180) : null,
+    createdAt: existing?.createdAt ?? at,
+    updatedAt: at,
+    version: (existing?.version ?? 0) + 1,
+  };
+  try {
+    await ctx.store.transact([
+      { type: 'put', table: 'VolunteerProfile', item: profile as unknown as PutItem['item'], condition: existing ? { equals: { version: existing.version } } : { exists: false } },
+    ]);
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'CHANGED', 'Your profile changed in another tab. Reload and try again.', ctx.actor.id);
+    throw err;
+  }
+  return result(ctx, op, true, 'SAVED', 'Profile saved.', ctx.actor.id, { profile });
+}
+
+// ===========================================================================
+// Shelter and collection point management (administrators)
+// ===========================================================================
+
+export interface VerifyShelterInput {
+  shelterId: string;
+  currentBlankets: number;
+  currentJackets: number;
+  weeklyBlanketUse?: number | null;
+  weeklyJacketUse?: number | null;
+  peopleServed?: number | null;
+}
+
+export async function verifyShelterInventory(ctx: OpContext, input: VerifyShelterInput): Promise<OpResult> {
+  const op = 'verifyShelterInventory';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const shelter = await ctx.store.get<Shelter>('Shelter', input.shelterId);
+  if (!shelter) return result(ctx, op, false, 'NOT_FOUND', 'Shelter not found.', input.shelterId);
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100_000 ? Math.round(v) : null);
+  if (n(input.currentBlankets) === null || n(input.currentJackets) === null) return result(ctx, op, false, 'INVALID', 'Counts must be whole numbers, 0 or more.', shelter.id);
+  const set: Record<string, unknown> = {
+    currentBlankets: n(input.currentBlankets),
+    currentJackets: n(input.currentJackets),
+    inventoryVerifiedAt: nowIso(ctx),
+    inventoryVerifiedByName: ctx.actor.name,
+  };
+  if (input.weeklyBlanketUse != null) set.weeklyBlanketUse = n(input.weeklyBlanketUse);
+  if (input.weeklyJacketUse != null) set.weeklyJacketUse = n(input.weeklyJacketUse);
+  if (input.peopleServed != null) Object.assign(set, { peopleServed: n(input.peopleServed), peopleVerified: true });
+  await ctx.store.transact([
+    update(ctx, 'Shelter', shelter.id, set, { condition: { exists: true } }),
+    activity(ctx, 'SHELTER_VERIFIED', 'INFO', `${ctx.actor.name} verified ${shelter.name}'s stock: ${set.currentBlankets} blankets, ${set.currentJackets} jackets.`, shelter.id),
+  ]);
+  return result(ctx, op, true, 'VERIFIED', `${shelter.name}'s inventory is verified. Priority scores will recalculate.`, shelter.id);
+}
+
+/**
+ * A shelter received supplies from somewhere else (another organisation, a walk-in donor).
+ * Adds to its stock and shrinks its open requests, which alerts any volunteer whose
+ * delivery is no longer needed (the Donation Rescue Network takes over from there).
+ */
+export async function recordShelterReceipt(ctx: OpContext, input: { shelterId: string; kind: ItemKind; quantity: number; source?: string | null }): Promise<OpResult> {
+  const op = 'recordShelterReceipt';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const shelter = await ctx.store.get<Shelter>('Shelter', input.shelterId);
+  if (!shelter) return result(ctx, op, false, 'NOT_FOUND', 'Shelter not found.', input.shelterId);
+  if (input.kind !== 'BLANKET' && input.kind !== 'JACKET') return result(ctx, op, false, 'INVALID', 'Unknown item.', shelter.id);
+  if (!Number.isFinite(input.quantity) || input.quantity < 1 || input.quantity > 10_000) return result(ctx, op, false, 'INVALID', 'Quantity must be at least 1.', shelter.id);
+  const qty = Math.round(input.quantity);
+  const source = input.source?.trim().slice(0, 80) || 'another organisation';
+  const field = input.kind === 'BLANKET' ? 'currentBlankets' : 'currentJackets';
+  await ctx.store.transact([
+    update(ctx, 'Shelter', shelter.id, {}, { increment: { [field]: qty } }),
+    activity(ctx, 'SHELTER_RECEIPT', 'INFO', `${shelter.name} received ${qty} ${input.kind === 'BLANKET' ? 'blankets' : 'jackets'} from ${source}.`, shelter.id),
+  ]);
+  // Shrink open requests of that kind, least urgent first.
+  const open = (await ctx.store.scan<ShelterNeed>('ShelterNeed'))
+    .filter((n) => n.shelterId === shelter.id && n.kind === input.kind && n.status === 'OPEN')
+    .sort((a, b) => URGENCY_WEIGHT[a.urgency] - URGENCY_WEIGHT[b.urgency]);
+  let left = qty;
+  const flagged: string[] = [];
+  for (const need of open) {
+    if (left <= 0) break;
+    const cut = Math.min(left, need.requested - need.fulfilled);
+    if (cut <= 0) continue;
+    const r = await updateNeed(ctx, { needId: need.id, expectedRevision: need.revision ?? 0, requested: need.requested - cut, note: `${need.note ? `${need.note} · ` : ''}${cut} received from ${source}` });
+    if (r.ok) {
+      left -= cut;
+      flagged.push(...((r.data as { flaggedClaims?: string[] } | undefined)?.flaggedClaims ?? []));
+    }
+  }
+  const msg = flagged.length
+    ? `Recorded. ${flagged.length} deliver${flagged.length > 1 ? 'ies are' : 'y is'} no longer needed there, so the volunteer${flagged.length > 1 ? 's were' : ' was'} sent a reroute suggestion.`
+    : 'Recorded. Requests and priorities are updated.';
+  return result(ctx, op, true, 'RECORDED', msg, shelter.id, { flaggedClaims: flagged });
+}
+
+export interface CreateShelterInput {
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  contact: string;
+  beds: number;
+}
+
+export async function registerShelter(ctx: OpContext, input: CreateShelterInput): Promise<OpResult> {
+  const op = 'registerShelter';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const bad = validatePlace(input);
+  if (bad) return result(ctx, op, false, 'INVALID', bad, null);
+  const at = nowIso(ctx);
+  const shelter: Shelter = {
+    id: newId(ctx),
+    name: input.name.trim(),
+    address: input.address.trim(),
+    lat: input.lat,
+    lng: input.lng,
+    contact: input.contact?.trim() ?? '',
+    beds: Math.max(0, Math.round(input.beds || 0)),
+    createdAt: at,
+    updatedAt: at,
+    version: 1,
+  };
+  await ctx.store.transact([
+    { type: 'put', table: 'Shelter', item: shelter as unknown as PutItem['item'], condition: { exists: false } },
+    activity(ctx, 'SHELTER_NEW', 'INFO', `${ctx.actor.name} registered a new shelter: ${shelter.name}.`, shelter.id),
+  ]);
+  return result(ctx, op, true, 'CREATED', `${shelter.name} registered.`, shelter.id, { shelter });
+}
+
+export interface CreatePointInput {
+  name: string;
+  address: string;
+  neighborhood?: string | null;
+  lat: number;
+  lng: number;
+  hours?: string | null;
+  contact: string;
+}
+
+export async function registerCollectionPoint(ctx: OpContext, input: CreatePointInput): Promise<OpResult> {
+  const op = 'registerCollectionPoint';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const bad = validatePlace(input);
+  if (bad) return result(ctx, op, false, 'INVALID', bad, null);
+  const at = nowIso(ctx);
+  const point: CollectionPoint = {
+    id: newId(ctx),
+    name: input.name.trim(),
+    address: input.address.trim(),
+    neighborhood: input.neighborhood?.trim() || input.name.trim(),
+    lat: input.lat,
+    lng: input.lng,
+    hours: input.hours?.trim() || '9am – 7pm',
+    contact: input.contact?.trim() ?? '',
+    status: 'OPEN',
+    createdAt: at,
+    updatedAt: at,
+    version: 1,
+  };
+  await ctx.store.transact([
+    { type: 'put', table: 'CollectionPoint', item: point as unknown as PutItem['item'], condition: { exists: false } },
+    activity(ctx, 'POINT_NEW', 'INFO', `${ctx.actor.name} registered a new collection point: ${point.name}.`, point.id),
+  ]);
+  return result(ctx, op, true, 'CREATED', `${point.name} registered.`, point.id, { point });
+}
+
+function validatePlace(p: { name: string; address: string; lat: number; lng: number }): string | null {
+  if (!p.name || p.name.trim().length < 3) return 'Name must be at least 3 characters.';
+  if (!p.address || p.address.trim().length < 5) return 'Enter a full address.';
+  if (!Number.isFinite(p.lat) || Math.abs(p.lat) > 90 || !Number.isFinite(p.lng) || Math.abs(p.lng) > 180) return 'Coordinates are out of range.';
+  return null;
+}
+
+export async function setPointStatus(ctx: OpContext, input: { collectionPointId: string; status: CollectionPoint['status'] }): Promise<OpResult> {
+  const op = 'setPointStatus';
+  const denied = requireStockManager(ctx, op);
+  if (denied) return denied;
+  if (!['OPEN', 'PAUSED', 'CLOSED'].includes(input.status ?? '')) return result(ctx, op, false, 'INVALID', 'Unknown status.', input.collectionPointId);
+  const point = await ctx.store.get<CollectionPoint>('CollectionPoint', input.collectionPointId);
+  if (!point) return result(ctx, op, false, 'NOT_FOUND', 'Collection point not found.', input.collectionPointId);
+  await ctx.store.transact([
+    update(ctx, 'CollectionPoint', point.id, { status: input.status }, { condition: { exists: true } }),
+    activity(ctx, 'POINT_STATUS', 'INFO', `${ctx.actor.name} set ${point.name} to ${(input.status ?? 'OPEN').toLowerCase()}.`, point.id),
+  ]);
+  return result(ctx, op, true, 'UPDATED', `${point.name} is now ${(input.status ?? 'OPEN').toLowerCase()}.`, point.id);
+}
+
+// ===========================================================================
+// Administrator settings (scoring weights, radar thresholds) with an audit trail
+// ===========================================================================
+
+export interface UpdateSettingsInput {
+  weights?: Partial<Settings['weights']> | null;
+  idleDays?: number | null;
+  idleMinUnits?: number | null;
+  staleDays?: number | null;
+  excessUnits?: number | null;
+}
+
+export async function updateSettings(ctx: OpContext, input: UpdateSettingsInput): Promise<OpResult> {
+  const op = 'updateSettings';
+  const denied = requireCoordinator(ctx, op);
+  if (denied) return denied;
+  const current = await loadSettings(ctx.store);
+  const weights = { ...current.weights };
+  for (const [k, v] of Object.entries(input.weights ?? {})) {
+    if (!(k in weights)) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100) return result(ctx, op, false, 'INVALID', `Weight "${k}" must be between 0 and 100.`, 'global');
+    weights[k as keyof typeof weights] = Math.round(v);
+  }
+  if (Object.values(weights).reduce((t, v) => t + v, 0) <= 0) return result(ctx, op, false, 'INVALID', 'At least one weight must be above zero.', 'global');
+  const num = (v: number | null | undefined, min: number, max: number, fallback: number) => (v == null ? fallback : Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : NaN);
+  const next: Settings = {
+    ...current,
+    weights,
+    idleDays: num(input.idleDays, 1, 60, current.idleDays),
+    idleMinUnits: num(input.idleMinUnits, 1, 500, current.idleMinUnits),
+    staleDays: num(input.staleDays, 1, 60, current.staleDays),
+    excessUnits: num(input.excessUnits, 5, 5000, current.excessUnits),
+    updatedByName: ctx.actor.name,
+    updatedAt: nowIso(ctx),
+    version: current.version + 1,
+  };
+  if ([next.idleDays, next.idleMinUnits, next.staleDays, next.excessUnits].some((v) => Number.isNaN(v))) return result(ctx, op, false, 'INVALID', 'A threshold is out of range.', 'global');
+  const diff: string[] = [];
+  for (const k of Object.keys(weights) as (keyof typeof weights)[]) if (weights[k] !== current.weights[k]) diff.push(`${k} weight ${current.weights[k]} → ${weights[k]}`);
+  for (const k of ['idleDays', 'idleMinUnits', 'staleDays', 'excessUnits'] as const) if (next[k] !== current[k]) diff.push(`${k} ${current[k]} → ${next[k]}`);
+  try {
+    await ctx.store.transact([
+      { type: 'put', table: 'Setting', item: next as unknown as PutItem['item'], condition: current.version > 0 ? { equals: { version: current.version } } : { exists: false } },
+      activity(ctx, 'SETTINGS', 'INFO', `${ctx.actor.name} changed settings: ${diff.join(', ') || 'no changes'}.`, 'global'),
+    ]);
+    return result(ctx, op, true, 'SAVED', 'Settings saved. Scores and the radar use them straight away.', 'global', { settings: next });
+  } catch (err) {
+    if (err instanceof TransactionCancelled) return result(ctx, op, false, 'STALE_SETTINGS', 'Another administrator changed the settings. Reload and try again.', 'global');
+    throw err;
+  }
+}
+
+// ===========================================================================
+// Radar sweep (scheduled, or on demand): alert administrators about idle stock,
+// at most once a day per bundle so nobody gets spammed.
+// ===========================================================================
+
+export async function scanIdleInventory(ctx: OpContext): Promise<OpResult> {
+  const op = 'scanIdleInventory';
+  const settings = await loadSettings(ctx.store);
+  const [bundles, points] = await Promise.all([ctx.store.scan<Bundle>('Bundle'), ctx.store.scan<CollectionPoint>('CollectionPoint')]);
+  const now = ctx.now?.() ?? new Date();
+  const fresh = findIdle(bundles, points, settings, now).filter((i) => !i.bundle.idleAlertedAt || now.getTime() - new Date(i.bundle.idleAlertedAt).getTime() > 86_400_000);
+  if (!fresh.length) return result(ctx, op, true, 'NOTHING_IDLE', 'No newly idle inventory.', null, { idle: 0 });
+  const units = fresh.reduce((t, i) => t + i.bundle.quantity, 0);
+  const tx: TxItem[] = fresh.slice(0, 40).map((i) => update(ctx, 'Bundle', i.bundle.id, { idleAlertedAt: now.toISOString() }, { condition: { equals: { status: 'AVAILABLE' } } }));
+  tx.push(activity(ctx, 'IDLE_ALERT', 'WARNING', `Warmth Recovery Radar: ${fresh.length} bundle${fresh.length > 1 ? 's' : ''} (${units} pieces) have been unclaimed for ${settings.idleDays}+ days. Review the suggested matches.`, null));
+  try {
+    await ctx.store.transact(tx);
+  } catch (err) {
+    if (!(err instanceof TransactionCancelled)) throw err;
+    return result(ctx, op, false, 'CHANGED', 'Stock changed during the scan; it will run again shortly.', null);
+  }
+  await safeNotify(ctx, {
+    kind: 'IDLE_INVENTORY',
+    audience: 'ADMINS',
+    subject: `${units} donated pieces are sitting idle`,
+    message: fresh.slice(0, 6).map((i) => `${i.bundle.label} at ${i.point.name}: ${kindLabel(i.bundle.kind, i.bundle.fit, i.bundle.quantity)}, idle ${Math.floor(i.idleDays)} days`).join('\n'),
+  });
+  return result(ctx, op, true, 'IDLE_FOUND', `${fresh.length} idle bundle(s) flagged for review.`, null, { idle: fresh.length, units });
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +1343,7 @@ export async function expireStaleClaims(ctx: OpContext): Promise<{ expired: numb
   return { expired };
 }
 
-const ALL_TABLES = ['Activity', 'Claim', 'Bundle', 'ShelterNeed', 'Shelter', 'CollectionPoint'] as const;
+const ALL_TABLES = ['Activity', 'Claim', 'Bundle', 'ShelterNeed', 'Shelter', 'CollectionPoint', 'BundleEvent', 'VolunteerProfile', 'Setting'] as const;
 
 export async function seedDemoData(ctx: OpContext, input: { reset?: boolean | null }): Promise<OpResult> {
   const op = 'seedDemoData';
@@ -687,6 +1369,9 @@ export async function seedDemoData(ctx: OpContext, input: { reset?: boolean | nu
   push('Bundle', seed.bundles);
   push('ShelterNeed', seed.needs);
   push('Claim', seed.claims);
+  push('BundleEvent', seed.events);
+  push('VolunteerProfile', seed.profiles);
+  push('Setting', [seed.settings]);
   push('Activity', seed.activity);
   for (let i = 0; i < puts.length; i += 25) {
     await ctx.store.transact(puts.slice(i, i + 25));
@@ -709,7 +1394,23 @@ export type OperationName =
   | 'updateNeed'
   | 'createNeed'
   | 'addBundle'
-  | 'seedDemoData';
+  | 'seedDemoData'
+  | 'reviseBundle'
+  | 'allocateBundle'
+  | 'markInTransit'
+  | 'proposeReroute'
+  | 'requestHandover'
+  | 'acceptHandover'
+  | 'confirmHandover'
+  | 'cancelHandover'
+  | 'upsertProfile'
+  | 'verifyShelterInventory'
+  | 'recordShelterReceipt'
+  | 'registerShelter'
+  | 'registerCollectionPoint'
+  | 'setPointStatus'
+  | 'updateSettings'
+  | 'scanIdleInventory';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const operations: Record<OperationName, (ctx: OpContext, input: any) => Promise<OpResult>> = {
@@ -723,4 +1424,20 @@ export const operations: Record<OperationName, (ctx: OpContext, input: any) => P
   createNeed,
   addBundle,
   seedDemoData,
+  reviseBundle,
+  allocateBundle,
+  markInTransit,
+  proposeReroute,
+  requestHandover,
+  acceptHandover,
+  confirmHandover,
+  cancelHandover,
+  upsertProfile,
+  verifyShelterInventory,
+  recordShelterReceipt,
+  registerShelter,
+  registerCollectionPoint,
+  setPointStatus,
+  updateSettings,
+  scanIdleInventory: (ctx) => scanIdleInventory(ctx),
 };

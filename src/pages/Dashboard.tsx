@@ -11,6 +11,9 @@ import { pickupList, pointSummaries, stats } from '../lib/derive';
 import { indexSnapshot, timeAgo } from '../lib/format';
 import { go, href } from '../lib/router';
 import { useApp } from '../state/AppContext';
+import { useSmartWarmth } from '../lib/smart';
+import { SmartOpsCards } from '../components/SmartOps';
+import { Handshake } from 'lucide-react';
 
 const MapView = lazy(() => import('../components/MapView'));
 
@@ -36,6 +39,10 @@ export default function Dashboard() {
   const [filling, setFilling] = useState<ShelterNeed | null>(null);
   const [donating, setDonating] = useState(false);
   const [posting, setPosting] = useState(false);
+  const smart = useSmartWarmth();
+  const handoversForMe = smart.rescue.handovers.filter((c) => c.handoverStatus === 'REQUESTED' && c.volunteerId !== actor.id);
+  const critical = smart.intel.priorities.filter((p) => p.level === 'CRITICAL' || p.level === 'HIGH').slice(0, 3);
+  const myDone = snapshot.claims.filter((c) => c.volunteerId === actor.id && c.status === 'DELIVERED').length;
 
   const cards: { label: string; value: number; icon: ReactNode; tint: string; note: string }[] = [
     { label: 'Blankets available', value: s.blanketsAvailable, icon: <FoldedBlanket width={40} />, tint: 'bg-peach-soft', note: 'ready at collection points' },
@@ -96,6 +103,60 @@ export default function Dashboard() {
           </Reveal>
         ))}
       </div>
+
+      {/* Volunteer action strip */}
+      <section className="mt-10 grid gap-5 lg:grid-cols-3">
+        <div className="card p-5">
+          <h2 className="font-extrabold">My pickups</h2>
+          <p className="mt-1 text-sm text-earth-soft">{myActive.length} active · {myDone} completed</p>
+          <ul className="mt-3 grid gap-2 text-sm">
+            {myActive.length === 0 && <li className="text-earth-soft">Nothing in progress. <a className="font-bold text-terracotta-700 underline" href={href('pickups')}>Find a pickup</a></li>}
+            {myActive.map((c) => (
+              <li key={c.id}>
+                <a href={href(`pickups/${c.bundleId}`)} className="flex justify-between gap-2 rounded-xl bg-cream px-3 py-2 hover:bg-peach-soft">
+                  <span className="truncate">{idx.bundles.get(c.bundleId)?.label} → {idx.shelters.get(c.shelterId)?.name}</span>
+                  <span className="shrink-0 text-xs text-earth-soft">{c.status === 'CLAIMED' ? 'to collect' : c.inTransitAt ? 'in transit' : 'collected'}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="card p-5">
+          <h2 className="flex items-center gap-2 font-extrabold"><Handshake className="size-5 text-terracotta-700" />Handover requests</h2>
+          <p className="mt-1 text-sm text-earth-soft">Volunteers who need someone to take over</p>
+          <ul className="mt-3 grid gap-2 text-sm">
+            {handoversForMe.length === 0 && <li className="text-earth-soft">None right now.</li>}
+            {handoversForMe.map((c) => (
+              <li key={c.id}>
+                <a href={href(`pickups/${c.bundleId}`)} className="flex justify-between gap-2 rounded-xl bg-peach-soft px-3 py-2">
+                  <span className="truncate">{c.volunteerName}: {idx.bundles.get(c.bundleId)?.label}</span>
+                  <span className="shrink-0 text-xs font-bold text-terracotta-700">Help →</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="card p-5">
+          <h2 className="font-extrabold">Critical delivery opportunities</h2>
+          <p className="mt-1 text-sm text-earth-soft">Highest Warmth Priority right now</p>
+          <ul className="mt-3 grid gap-2 text-sm">
+            {critical.map((p) => (
+              <li key={p.shelter.id}>
+                <a href={href('intelligence')} className="flex justify-between gap-2 rounded-xl bg-cream px-3 py-2 hover:bg-peach-soft">
+                  <span className="truncate">{p.shelter.name}</span>
+                  <span className="shrink-0 font-display font-extrabold text-terracotta-700">{p.score}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {/* Smart Warmth Operations */}
+      <section className="mt-10">
+        <SectionTitle title="Smart Warmth Operations" subtitle="Four modules, one live picture" action={<a href={href('ops')} className="text-sm font-bold text-terracotta-700 hover:underline">Open Smart Ops →</a>} />
+        <SmartOpsCards smart={smart} />
+      </section>
 
       <div className="mt-10 grid gap-8 lg:grid-cols-[1.4fr_1fr]">
         {/* Urgent requirements */}

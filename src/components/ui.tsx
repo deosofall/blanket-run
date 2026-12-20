@@ -31,9 +31,12 @@ export function PriorityBadge({ urgency }: { urgency: Urgency | null }) {
 
 const STAGE: Record<PickupStage, { label: string; cls: string }> = {
   AVAILABLE: { label: 'Available', cls: 'bg-mustard-soft text-earth' },
-  ASSIGNED: { label: 'Volunteer assigned', cls: 'bg-peach-soft text-terracotta-800' },
-  ON_THE_WAY: { label: 'On the way', cls: 'bg-[#dfe9f0] text-[#2c4a5e]' },
+  CLAIMED: { label: 'Claimed', cls: 'bg-peach-soft text-terracotta-800' },
+  PICKUP_CONFIRMED: { label: 'Pickup confirmed', cls: 'bg-[#e9e1f0] text-[#4a3a5e]' },
+  IN_TRANSIT: { label: 'In transit', cls: 'bg-[#dfe9f0] text-[#2c4a5e]' },
   DELIVERED: { label: 'Delivered', cls: 'bg-forest-soft text-forest' },
+  HANDOVER_REQUESTED: { label: 'Handover requested', cls: 'bg-mustard text-earth' },
+  UNSUITABLE: { label: 'Not dispatchable', cls: 'bg-cream text-earth-soft line-through' },
 };
 
 export function StagePill({ stage }: { stage: PickupStage }) {
@@ -62,6 +65,17 @@ const FULFIL: Record<Fulfilment, { label: string; cls: string }> = {
 
 export function FulfilPill({ status }: { status: Fulfilment }) {
   return <span className={`chip ${FULFIL[status].cls}`}>{FULFIL[status].label}</span>;
+}
+
+const CONDITION_STYLE: Record<string, string> = {
+  NEW: 'bg-forest-soft text-forest',
+  GENTLY_USED: 'bg-mustard-soft text-earth',
+  NEEDS_CLEANING: 'bg-[#e6eef3] text-[#2c4a5e]',
+  DAMAGED: 'bg-peach text-terracotta-800',
+};
+export function ConditionChip({ condition }: { condition: string }) {
+  const label = { NEW: 'New', GENTLY_USED: 'Gently used', NEEDS_CLEANING: 'Needs cleaning', DAMAGED: 'Damaged / unsuitable' }[condition] ?? condition;
+  return <span className={`chip ${CONDITION_STYLE[condition] ?? 'bg-cream'}`}>{label}</span>;
 }
 
 export function KindToken({ kind, size = 40 }: { kind: ItemKind; size?: number }) {

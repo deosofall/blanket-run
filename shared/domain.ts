@@ -10,13 +10,24 @@
 
 export type ItemKind = 'BLANKET' | 'JACKET';
 export type Fit = 'ADULT' | 'CHILD' | 'ANY';
-export type Condition = 'NEW' | 'GOOD' | 'WORN';
+/** Suitability classes. Only NEW and GENTLY_USED may be dispatched. */
+export type Condition = 'NEW' | 'GENTLY_USED' | 'NEEDS_CLEANING' | 'DAMAGED';
+export const DISPATCHABLE_CONDITIONS: Condition[] = ['NEW', 'GENTLY_USED'];
+export const CONDITION_LABEL: Record<Condition, string> = {
+  NEW: 'New',
+  GENTLY_USED: 'Gently used',
+  NEEDS_CLEANING: 'Needs cleaning',
+  DAMAGED: 'Damaged / unsuitable',
+};
+export type PointStatus = 'OPEN' | 'PAUSED' | 'CLOSED';
+export type Availability = 'AVAILABLE' | 'BUSY' | 'OFF_DUTY';
+export type HandoverStatus = 'REQUESTED' | 'ACCEPTED';
 export type Urgency = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
 export type BundleStatus = 'AVAILABLE' | 'CLAIMED' | 'IN_TRANSIT' | 'DELIVERED';
 export type NeedStatus = 'OPEN' | 'FILLED' | 'CANCELLED';
 export type ClaimStatus = 'CLAIMED' | 'PICKED_UP' | 'DELIVERED' | 'RELEASED' | 'EXPIRED';
-export type ClaimAlert = 'NEED_REDUCED' | 'NEED_CANCELLED';
+export type ClaimAlert = 'NEED_REDUCED' | 'NEED_CANCELLED' | 'REROUTE_PROPOSED';
 export type ActivitySeverity = 'INFO' | 'SUCCESS' | 'WARNING' | 'CONFLICT';
 
 /** Fields every stored record carries. `version` powers optimistic locking. */
@@ -25,6 +36,8 @@ export interface BaseRecord {
   createdAt: string;
   updatedAt: string;
   version: number;
+  /** Seeded demonstration data, never counted as a verified real-world result. */
+  isDemo?: boolean | null;
 }
 
 export interface CollectionPoint extends BaseRecord {
@@ -35,6 +48,7 @@ export interface CollectionPoint extends BaseRecord {
   lng: number;
   hours: string;
   contact: string;
+  status?: PointStatus | null;
 }
 
 export interface Shelter extends BaseRecord {
@@ -44,6 +58,16 @@ export interface Shelter extends BaseRecord {
   lng: number;
   contact: string;
   beds: number;
+  /** What the shelter has on hand, as last verified. Delivered bundles add to it. */
+  currentBlankets?: number | null;
+  currentJackets?: number | null;
+  /** Historical consumption, pieces per week. */
+  weeklyBlanketUse?: number | null;
+  weeklyJacketUse?: number | null;
+  peopleServed?: number | null;
+  peopleVerified?: boolean | null;
+  inventoryVerifiedAt?: string | null;
+  inventoryVerifiedByName?: string | null;
 }
 
 /** A physical, sealed bag/box of donations sitting at a collection point. Claimed as a whole. */
@@ -58,6 +82,14 @@ export interface Bundle extends BaseRecord {
   status: BundleStatus;
   activeClaimId?: string | null;
   claimedByName?: string | null;
+  /** Jacket size breakdown, e.g. "S:2 M:4 L:4". */
+  sizes?: string | null;
+  /** Set when an administrator turns a recommendation into a pickup opportunity. */
+  allocatedNeedId?: string | null;
+  allocatedByName?: string | null;
+  allocatedAt?: string | null;
+  /** Last time the radar alerted administrators about this bundle being idle. */
+  idleAlertedAt?: string | null;
 }
 
 /** What a shelter asked for. `pledged` = in-flight on active claims, `fulfilled` = delivered. */
@@ -94,7 +126,102 @@ export interface Claim extends BaseRecord {
   pickedUpAt?: string | null;
   deliveredAt?: string | null;
   deliveredQuantity?: number | null;
+  inTransitAt?: string | null;
+  /** Where the volunteer was first sent; kept forever, even after reroutes. */
+  originalShelterId?: string | null;
+  rerouteCount?: number | null;
+  handoverStatus?: HandoverStatus | null;
+  handoverNote?: string | null;
+  handoverRequestedAt?: string | null;
+  handoverToId?: string | null;
+  handoverToName?: string | null;
+  handoverCount?: number | null;
+  /** Volunteers who carried this pickup before the current one (handover relay). */
+  previousVolunteers?: string | null;
 }
+
+/** One entry in a bundle's Digital Blanket Passport. Append-only. */
+export type BundleEventType =
+  | 'REGISTERED'
+  | 'VERIFIED'
+  | 'CONDITION_CHANGED'
+  | 'PREPARED'
+  | 'VOLUNTEER_ASSIGNED'
+  | 'PICKUP_CONFIRMED'
+  | 'IN_TRANSIT'
+  | 'DELIVERED'
+  | 'REROUTE_PROPOSED'
+  | 'REROUTED'
+  | 'HANDOVER_REQUESTED'
+  | 'HANDOVER'
+  | 'RELEASED'
+  | 'EXPIRED';
+
+export interface BundleEvent {
+  id: string;
+  bundleId: string;
+  bundleLabel: string;
+  collectionPointId: string;
+  claimId?: string | null;
+  type: BundleEventType;
+  actorId: string;
+  actorName: string;
+  location: string;
+  prevStatus?: string | null;
+  newStatus?: string | null;
+  note?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean | null;
+}
+
+/** A volunteer's own profile. Location is stored only if they choose to share it. */
+export interface VolunteerProfile extends BaseRecord {
+  name: string;
+  availability: Availability;
+  /** Most pieces they can carry in one run. */
+  capacity: number;
+  area?: string | null;
+  shareLocation?: boolean | null;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+export interface ScoringWeights {
+  shortage: number;
+  daysLeft: number;
+  weather: number;
+  urgency: number;
+  freshness: number;
+}
+
+/** Administrator-configurable thresholds for the intelligence engine and the radar. */
+export interface Settings {
+  id: 'global';
+  weights: ScoringWeights;
+  /** Usable stock unclaimed for this many days is "idle". */
+  idleDays: number;
+  /** Ignore idle bundles smaller than this. */
+  idleMinUnits: number;
+  /** Shelter inventory older than this is treated as unverified. */
+  staleDays: number;
+  /** A collection point above this many usable pieces has excess stock. */
+  excessUnits: number;
+  updatedByName?: string | null;
+  updatedAt: string;
+  version: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  id: 'global',
+  weights: { shortage: 35, daysLeft: 25, weather: 20, urgency: 15, freshness: 5 },
+  idleDays: 3,
+  idleMinUnits: 5,
+  staleDays: 4,
+  excessUnits: 45,
+  updatedAt: new Date(0).toISOString(),
+  version: 0,
+};
 
 export interface Activity {
   id: string;
@@ -115,6 +242,9 @@ export interface Snapshot {
   needs: ShelterNeed[];
   claims: Claim[];
   activity: Activity[];
+  bundleEvents: BundleEvent[];
+  profiles: VolunteerProfile[];
+  settings: Settings;
 }
 
 /** Who is calling. Built from the Cognito identity in the cloud, from the persona picker in demo mode. */
@@ -176,6 +306,11 @@ export function isActiveClaim(c: Pick<Claim, 'status'>): boolean {
   return ACTIVE_CLAIM_STATUSES.includes(c.status);
 }
 
+/** Never dispatch damaged items or items waiting to be cleaned. */
+export function isDispatchable(b: Pick<Bundle, 'status' | 'condition'>): boolean {
+  return b.status === 'AVAILABLE' && DISPATCHABLE_CONDITIONS.includes(b.condition);
+}
+
 /** Does this bundle satisfy this need? A need with fit ANY accepts adult and child items. */
 export function bundleMatchesNeed(b: Pick<Bundle, 'kind' | 'fit'>, n: Pick<ShelterNeed, 'kind' | 'fit'>): boolean {
   if (b.kind !== n.kind) return false;
@@ -217,6 +352,7 @@ export function rankNeedsForBundle(
   for (const need of needs) {
     if (need.id === excludeNeedId) continue;
     if (need.status !== 'OPEN') continue;
+    if (!DISPATCHABLE_CONDITIONS.includes(bundle.condition ?? 'NEW')) continue;
     if (!bundleMatchesNeed(bundle, need)) continue;
     const remaining = remainingOf(need);
     if (remaining <= 0) continue;

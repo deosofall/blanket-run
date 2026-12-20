@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bell, ChevronDown, FlaskConical, House, Info, LayoutDashboard, LogOut, Menu, RotateCcw, Truck, UserPlus, Warehouse, X, HeartHandshake } from 'lucide-react';
+import { Bell, ChartNoAxesColumn, CheckCheck, ChevronDown, FlaskConical, House, Info, LayoutDashboard, LogOut, Menu, RotateCcw, Settings2, Sparkles, Truck, UserPlus, UserRound, Warehouse, X, HeartHandshake } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { roleOf, type Actor } from '../../shared/domain';
-import { isActiveClaim } from '../../shared/domain';
 import { timeAgo } from '../lib/format';
+import { buildNotifications, readIds, saveReadIds } from '../lib/notifications';
+import { useSmartWarmth } from '../lib/smart';
 import { go, href } from '../lib/router';
 import { allAccounts, DEMO_PERSONAS } from '../personas';
 import { useApp } from '../state/AppContext';
@@ -13,6 +14,7 @@ import { Avatar } from './ui';
 export const NAV = [
   { page: 'home', label: 'Home', icon: House },
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { page: 'ops', label: 'Smart Ops', short: 'Smart Ops', icon: Sparkles },
   { page: 'points', label: 'Collection Points', short: 'Points', icon: Warehouse },
   { page: 'shelters', label: 'Shelter Requests', short: 'Shelters', icon: HeartHandshake },
   { page: 'pickups', label: 'Volunteer Pickups', short: 'Pickups', icon: Truck },
@@ -92,7 +94,7 @@ export function BottomNav({ page }: { page: string }) {
   return (
     <nav className="fixed inset-x-3 bottom-3 z-40 rounded-[1.5rem] border border-line bg-ivory/95 p-1.5 shadow-[var(--shadow-lift)] backdrop-blur md:hidden" aria-label="Quick">
       <ul className="grid grid-cols-5">
-        {NAV.slice(0, 5).map((n) => (
+        {NAV.filter((n) => n.page !== 'home' && n.page !== 'about').map((n) => (
           <li key={n.page}>
             <a href={href(n.page === 'home' ? '' : n.page)} aria-current={page === n.page ? 'page' : undefined} className={`flex flex-col items-center gap-0.5 rounded-2xl py-2 text-[11px] font-bold ${page === n.page ? 'bg-peach-soft text-terracotta-700' : 'text-earth-soft'}`}>
               <n.icon className="size-5" />
@@ -140,34 +142,30 @@ function Dropdown({ open, children, className = '' }: { open: boolean; children:
   );
 }
 
-const SEEN_KEY = 'blanketrun:seen';
-
 function Notifications() {
   const { snapshot, actor } = useApp();
+  const smart = useSmartWarmth();
   const [open, setOpen] = useState(false);
-  const [seen, setSeen] = useState(() => localStorage.getItem(SEEN_KEY) ?? '');
+  const [read, setRead] = useState(() => readIds(actor.id));
+  useEffect(() => setRead(readIds(actor.id)), [actor.id]);
   const ref = useClickAway(open, () => setOpen(false));
-  const alerts = snapshot.claims.filter((c) => c.alert && isActiveClaim(c) && c.volunteerId === actor.id);
-  const feed = snapshot.activity.slice(0, 8);
-  const unread = feed.filter((a) => a.createdAt > seen).length + alerts.length;
-
-  const toggle = () => {
-    setOpen((o) => !o);
-    const latest = snapshot.activity[0]?.createdAt;
-    if (latest) {
-      localStorage.setItem(SEEN_KEY, latest);
-      setSeen(latest);
-    }
+  const items = useMemo(() => buildNotifications(snapshot, actor, smart.intel, smart.radar), [snapshot, actor, smart.intel, smart.radar]);
+  const unread = items.filter((n) => !read.has(n.id)).length;
+  const mark = (ids: string[]) => {
+    const next = new Set(read);
+    ids.forEach((i) => next.add(i));
+    saveReadIds(actor.id, next);
+    setRead(next);
   };
 
   return (
     <div className="relative" ref={ref}>
       <motion.button
-        onClick={toggle}
+        onClick={() => setOpen((o) => !o)}
         whileHover={{ rotate: [0, -12, 10, -6, 0] }}
         transition={{ duration: 0.5 }}
         className="relative grid size-11 place-items-center rounded-full border border-line bg-white text-earth"
-        aria-label={`Notifications${unread ? `, ${unread} new` : ''}`}
+        aria-label={`Notifications${unread ? `, ${unread} unread` : ''}`}
         aria-expanded={open}
       >
         <Bell className="size-5" />
@@ -177,25 +175,39 @@ function Notifications() {
           </motion.span>
         )}
       </motion.button>
-      <Dropdown open={open} className="w-[min(360px,calc(100vw-2rem))]">
-        <div className="px-3 pb-2 pt-2 font-display font-extrabold">What's happening</div>
-        {alerts.map((c) => (
-          <a key={c.id} href={href(`pickups/${c.bundleId}`)} className="mb-1 block rounded-2xl bg-peach-soft px-3 py-2.5 text-sm text-terracotta-800" onClick={() => setOpen(false)}>
-            <strong className="block">Your pickup needs attention</strong>
-            {c.alertMessage}
-          </a>
-        ))}
-        <ul className="max-h-80 overflow-y-auto">
-          {feed.map((a) => (
-            <li key={a.id} className="flex gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-cream">
-              <span className={`mt-1.5 size-2 shrink-0 rounded-full ${a.severity === 'SUCCESS' ? 'bg-forest' : a.severity === 'CONFLICT' ? 'bg-terracotta' : a.severity === 'WARNING' ? 'bg-mustard' : 'bg-earth-faint'}`} />
-              <div>
-                <div className="text-earth">{a.message}</div>
-                <div className="text-xs text-earth-faint">{timeAgo(a.createdAt)}</div>
-              </div>
-            </li>
-          ))}
-          {feed.length === 0 && <li className="px-3 py-4 text-sm text-earth-soft">All quiet for now.</li>}
+      <Dropdown open={open} className="w-[min(380px,calc(100vw-2rem))]">
+        <div className="flex items-center justify-between px-3 pb-2 pt-2">
+          <span className="font-display font-extrabold">Notifications</span>
+          {unread > 0 && (
+            <button className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-bold text-terracotta-700 hover:bg-cream" onClick={() => mark(items.map((n) => n.id))}>
+              <CheckCheck className="size-3.5" /> Mark all read
+            </button>
+          )}
+        </div>
+        <ul className="max-h-[26rem] overflow-y-auto">
+          {items.map((n) => {
+            const isRead = read.has(n.id);
+            return (
+              <li key={n.id}>
+                <a
+                  href={href(n.link)}
+                  onClick={() => {
+                    mark([n.id]);
+                    setOpen(false);
+                  }}
+                  className={`flex gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-cream ${isRead ? 'opacity-70' : ''}`}
+                >
+                  <span className={`mt-1.5 size-2 shrink-0 rounded-full ${isRead ? 'bg-line' : n.tone === 'act' ? 'bg-terracotta' : n.tone === 'good' ? 'bg-forest' : 'bg-mustard'}`} />
+                  <span className="min-w-0">
+                    <span className={`block ${isRead ? 'font-medium' : 'font-bold'} text-earth`}>{n.title}</span>
+                    <span className="line-clamp-2 block text-earth-soft">{n.body}</span>
+                    <span className="block text-xs text-earth-faint">{timeAgo(n.at)}</span>
+                  </span>
+                </a>
+              </li>
+            );
+          })}
+          {items.length === 0 && <li className="px-3 py-4 text-sm text-earth-soft">All quiet for now.</li>}
         </ul>
       </Dropdown>
     </div>
@@ -251,6 +263,9 @@ function ProfileMenu() {
           </>
         )}
         <div className="mt-2 grid gap-1 border-t border-line pt-2">
+          <MenuItem icon={<UserRound className="size-4" />} onClick={() => { setOpen(false); go('profile'); }}>My profile and availability</MenuItem>
+          <MenuItem icon={<ChartNoAxesColumn className="size-4" />} onClick={() => { setOpen(false); go('impact'); }}>Impact dashboard</MenuItem>
+          {canCoordinate && <MenuItem icon={<Settings2 className="size-4" />} onClick={() => { setOpen(false); go('settings'); }}>Settings and audit trail</MenuItem>}
           {switchPersona && (
             <MenuItem icon={<UserPlus className="size-4" />} onClick={() => { setOpen(false); go('join'); }}>Register a new volunteer</MenuItem>
           )}

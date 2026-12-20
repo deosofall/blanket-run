@@ -11,7 +11,7 @@ import { timeAgo } from '../lib/format';
 import { go, href } from '../lib/router';
 import { useApp } from '../state/AppContext';
 
-type Tab = 'available' | 'mine' | 'progress' | 'completed';
+type Tab = 'available' | 'mine' | 'progress' | 'handover' | 'completed' | 'cancelled';
 
 export default function Pickups() {
   const { snapshot, loading, actor } = useApp();
@@ -24,9 +24,12 @@ export default function Pickups() {
   const inTab: Record<Tab, (p: Pickup) => boolean> = {
     available: (p) => p.stage === 'AVAILABLE',
     mine: (p) => p.claim?.volunteerId === actor.id,
-    progress: (p) => p.stage === 'ASSIGNED' || p.stage === 'ON_THE_WAY',
+    progress: (p) => p.stage === 'CLAIMED' || p.stage === 'PICKUP_CONFIRMED' || p.stage === 'IN_TRANSIT' || p.stage === 'HANDOVER_REQUESTED',
+    handover: (p) => p.stage === 'HANDOVER_REQUESTED',
     completed: (p) => p.stage === 'DELIVERED',
+    cancelled: () => false,
   };
+  const cancelled = snapshot.claims.filter((c) => c.status === 'RELEASED' || c.status === 'EXPIRED').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const shown = all
     .filter(inTab[tab])
     .filter((p) => kind === 'ANY' || p.bundle.kind === kind)
@@ -55,7 +58,9 @@ export default function Pickups() {
             { value: 'available', label: 'Available', count: all.filter(inTab.available).length },
             { value: 'mine', label: 'My pickups', count: all.filter(inTab.mine).length },
             { value: 'progress', label: 'In progress', count: all.filter(inTab.progress).length },
+            { value: 'handover', label: 'Handover requests', count: all.filter(inTab.handover).length },
             { value: 'completed', label: 'Completed', count: all.filter(inTab.completed).length },
+            { value: 'cancelled', label: 'Cancelled', count: cancelled.length },
           ]}
         />
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -69,7 +74,24 @@ export default function Pickups() {
         </div>
       </div>
 
-      {loading ? (
+      {tab === 'cancelled' ? (
+        cancelled.length === 0 ? (
+          <EmptyState art={<DonationBox width={110} />} title="No cancelled pickups">Released or expired holds show up here, and their bundles go straight back to stock.</EmptyState>
+        ) : (
+          <div className="card divide-y divide-line">
+            {cancelled.map((c) => {
+              const b = snapshot.bundles.find((x) => x.id === c.bundleId);
+              return (
+                <a key={c.id} href={href(`passport/${c.bundleId}`)} className="flex flex-wrap items-center gap-3 p-4 text-sm hover:bg-cream">
+                  <span className="chip bg-cream text-earth-soft">{c.status === 'EXPIRED' ? 'Expired' : 'Cancelled'}</span>
+                  <span className="min-w-0 flex-1 font-semibold">#{b?.label} · {c.volunteerName} → {snapshot.shelters.find((x) => x.id === c.shelterId)?.name}</span>
+                  <span className="text-earth-faint">{timeAgo(c.updatedAt)} · bundle returned to stock</span>
+                </a>
+              );
+            })}
+          </div>
+        )
+      ) : loading ? (
         <CardGridSkeleton />
       ) : shown.length === 0 ? (
         <EmptyState art={tab === 'mine' ? <Volunteer width={80} /> : <DonationBox width={120} />} title={tab === 'mine' ? "You haven't claimed anything yet" : 'Nothing here right now'}>

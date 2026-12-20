@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Actor, OpResult, Snapshot } from '../../shared/domain';
+import { DEFAULT_SETTINGS } from '../../shared/domain';
 import type { BlanketApi } from '../api/types';
 
 export interface Toast {
@@ -39,7 +40,7 @@ interface AppState {
 
 const Ctx = createContext<AppState | null>(null);
 
-const EMPTY: Snapshot = { collectionPoints: [], shelters: [], bundles: [], needs: [], claims: [], activity: [] };
+const EMPTY: Snapshot = { collectionPoints: [], shelters: [], bundles: [], needs: [], claims: [], activity: [], bundleEvents: [], profiles: [], settings: DEFAULT_SETTINGS };
 
 const CONFLICT_CODES = new Set(['BUNDLE_TAKEN', 'STALE_NEED', 'NEED_FULL', 'NEED_CLOSED', 'CHANGED', 'BUSY', 'ALREADY_CLOSED']);
 

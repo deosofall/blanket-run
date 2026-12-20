@@ -1,9 +1,12 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { BedDouble, Calendar, ChevronDown, HeartHandshake, MapPin, Pencil, Phone, Plus, TriangleExclamationPoint } from 'lucide-react';
+import { BedDouble, Calendar, ChevronDown, ClipboardCheck, HeartHandshake, MapPin, PackageCheck, Pencil, Phone, Plus, TriangleExclamationPoint } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { URGENCY_WEIGHT, kindLabel, remainingOf, type ShelterNeed, type Urgency } from '../../shared/domain';
 import { ShelterHouse } from '../components/illustrations';
+import { PlaceModal, ReceiptModal, VerifyShelterModal } from '../components/adminModals';
 import { CreateNeedModal, FindBundleModal, NeedEditor } from '../components/modals';
+import { useSmartWarmth } from '../lib/smart';
+import { LEVEL_STYLE } from './Intelligence';
 import { Button, Reveal } from '../components/motion';
 import { CardGridSkeleton, EmptyState, FilterTabs, FulfilPill, KindToken, ModalSlot, NeedBar, PageHeader, PriorityBadge, SearchBox } from '../components/ui';
 import { shelterSummaries, type ShelterSummary } from '../lib/derive';
@@ -19,6 +22,7 @@ export default function ShelterRequests() {
   const [kind, setKind] = useState<'ANY' | 'BLANKET' | 'JACKET'>('ANY');
   const [q, setQ] = useState('');
   const [posting, setPosting] = useState<string | null>(null);
+  const [registering, setRegistering] = useState(false);
 
   const isUrgent = (s: ShelterSummary) => s.priority === 'CRITICAL' || s.priority === 'HIGH';
   const isOpen = (s: ShelterSummary) => s.status === 'AWAITING' || s.status === 'PARTIAL';
@@ -35,7 +39,14 @@ export default function ShelterRequests() {
         title="Who needs a little extra warmth"
         subtitle="What each shelter has asked for, how much is already on the way, and what is still missing. Urgent requests are marked in terracotta."
         art={<ShelterHouse width={150} />}
-        actions={canCoordinate && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setPosting('')}>Post a request</Button>}
+        actions={
+          canCoordinate && (
+            <>
+              <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setPosting('')}>Post a request</Button>
+              <Button variant="secondary" icon={<Plus className="size-4" />} onClick={() => setRegistering(true)}>Register shelter</Button>
+            </>
+          )
+        }
       />
 
       <div className="mb-6 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
@@ -74,7 +85,10 @@ export default function ShelterRequests() {
           ))}
         </div>
       )}
-      <ModalSlot>{posting !== null && <CreateNeedModal shelterId={posting || undefined} onClose={() => setPosting(null)} />}</ModalSlot>
+      <ModalSlot>
+        {posting !== null && <CreateNeedModal key="n" shelterId={posting || undefined} onClose={() => setPosting(null)} />}
+        {registering && <PlaceModal key="s" kind="shelter" onClose={() => setRegistering(false)} />}
+      </ModalSlot>
     </div>
   );
 }
@@ -83,6 +97,10 @@ const ACCENT: Record<Urgency, string> = { CRITICAL: 'bg-terracotta-600', HIGH: '
 
 function ShelterCard({ summary, onPost }: { summary: ShelterSummary; onPost?: () => void }) {
   const { canCoordinate } = useApp();
+  const { scoreOf } = useSmartWarmth();
+  const score = scoreOf.get(summary.shelter.id);
+  const [verifying, setVerifying] = useState(false);
+  const [receipt, setReceipt] = useState(false);
   const [open, setOpen] = useState(summary.priority === 'CRITICAL');
   const [filling, setFilling] = useState<ShelterNeed | null>(null);
   const [editing, setEditing] = useState<ShelterNeed | null>(null);
@@ -106,6 +124,11 @@ function ShelterCard({ summary, onPost }: { summary: ShelterSummary; onPost?: ()
           <div className="flex flex-col items-end gap-1.5">
             <PriorityBadge urgency={priority} />
             <FulfilPill status={summary.status} />
+            {score && (
+              <a href="#/intelligence" className={`chip ${LEVEL_STYLE[score.level].chip}`} title="Warmth Priority Score: open the Intelligence Engine for the explanation">
+                Warmth {score.score}/100{score.needsVerification ? ' · verify' : ''}
+              </a>
+            )}
           </div>
         </div>
         <h3 className="mt-4 text-xl font-extrabold">{shelter.name}</h3>
@@ -132,7 +155,11 @@ function ShelterCard({ summary, onPost }: { summary: ShelterSummary; onPost?: ()
           <NeedBar requested={summary.requested} fulfilled={summary.fulfilled} pledged={summary.pledged} />
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-earth-soft">
+        <p className="mt-3 text-xs text-earth-soft">
+          On hand: <strong className="text-earth">{shelter.currentBlankets ?? '?'}</strong> blankets · <strong className="text-earth">{shelter.currentJackets ?? '?'}</strong> jackets
+          {shelter.inventoryVerifiedAt ? ` (verified ${timeAgo(shelter.inventoryVerifiedAt)})` : ' (never verified)'}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-earth-soft">
           {summary.requestDate && <span className="inline-flex items-center gap-1"><Calendar className="size-3.5" />Requested {timeAgo(summary.requestDate)}</span>}
           <span className="inline-flex items-center gap-1"><BedDouble className="size-3.5" />{shelter.beds} beds</span>
           <span className="inline-flex items-center gap-1"><Phone className="size-3.5" />{shelter.contact}</span>
@@ -143,6 +170,8 @@ function ShelterCard({ summary, onPost }: { summary: ShelterSummary; onPost?: ()
             {open ? 'Hide requests' : `${summary.open.length} open request${summary.open.length === 1 ? '' : 's'}`}
           </Button>
           {onPost && <Button size="sm" variant="ghost" icon={<Plus className="size-4" />} onClick={onPost}>New request</Button>}
+          {canCoordinate && <Button size="sm" variant="ghost" icon={<ClipboardCheck className="size-4" />} onClick={() => setVerifying(true)}>Verify stock</Button>}
+          {canCoordinate && <Button size="sm" variant="ghost" icon={<PackageCheck className="size-4" />} onClick={() => setReceipt(true)}>Received elsewhere</Button>}
         </div>
       </div>
 
@@ -188,6 +217,8 @@ function ShelterCard({ summary, onPost }: { summary: ShelterSummary; onPost?: ()
       <ModalSlot>
         {filling && <FindBundleModal key="f" need={filling} onClose={() => setFilling(null)} />}
         {editing && <NeedEditor key="e" need={editing} onClose={() => setEditing(null)} />}
+        {verifying && <VerifyShelterModal key="v" shelter={shelter} onClose={() => setVerifying(false)} />}
+        {receipt && <ReceiptModal key="r" shelter={shelter} onClose={() => setReceipt(false)} />}
       </ModalSlot>
     </motion.article>
   );

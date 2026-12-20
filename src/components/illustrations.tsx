@@ -283,3 +283,86 @@ export function HeroScene(props: SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Smart Warmth module illustrations
+// ---------------------------------------------------------------------------
+
+/** Warmth Intelligence: a cosy thermometer with a little heart and a scarf. */
+export function WarmthThermometer(props: P) {
+  return (
+    <svg {...frame('0 0 120 130', props, 130 / 120)}>
+      <path d="M78 20c10 0 16 8 16 16" stroke={C.mustard} strokeWidth="4" />
+      <path d="M86 10c16 2 24 14 22 28" stroke={C.mustard} strokeWidth="4" strokeOpacity=".5" />
+      <rect x="40" y="12" width="28" height="78" rx="14" fill={C.white} />
+      <circle cx="54" cy="100" r="20" fill={C.terracotta} />
+      <rect x="49" y="40" width="10" height="60" rx="5" fill={C.terracotta} stroke="none" />
+      <path d="M68 30h8M68 46h8M68 62h8" />
+      <path d="M30 76c14 6 34 6 48 0l2 10c-17 7-35 7-52 0z" fill={C.forest} />
+      <path d="M36 84l-4 18 9 2 4-17" fill={C.forest} />
+      <path d="M46 98c0-4 5-7 8-2 3-5 8-2 8 2 0 5-8 9-8 9s-8-4-8-9z" fill={C.cream} strokeWidth="2" />
+    </svg>
+  );
+}
+
+/** Donation Rescue: a lifebuoy wrapped around a folded blanket. */
+export function RescueRing(props: P) {
+  return (
+    <svg {...frame('0 0 130 130', props)}>
+      <circle cx="65" cy="65" r="50" fill={C.white} />
+      <path d="M65 15a50 50 0 0 1 35 15L85 45a28 28 0 0 0-20-8z" fill={C.terracotta} />
+      <path d="M115 65a50 50 0 0 1-15 35L85 85a28 28 0 0 0 8-20z" fill={C.terracotta} />
+      <path d="M65 115a50 50 0 0 1-35-15l15-15a28 28 0 0 0 20 8z" fill={C.terracotta} />
+      <path d="M15 65a50 50 0 0 1 15-35l15 15a28 28 0 0 0-8 20z" fill={C.terracotta} />
+      <circle cx="65" cy="65" r="28" fill={C.peach} />
+      <rect x="44" y="52" width="42" height="12" rx="6" fill={C.mustard} />
+      <rect x="42" y="63" width="46" height="13" rx="6.5" fill={C.forest} />
+      <path d="M20 112c10-6 20-6 30 0s20 6 30 0 20-6 30 0" stroke={C.forest} strokeOpacity=".5" />
+    </svg>
+  );
+}
+
+/** Digital Blanket Passport: a little passport booklet with a QR tag. */
+export function PassportBook(props: P) {
+  return (
+    <svg {...frame('0 0 130 130', props)}>
+      <rect x="22" y="14" width="74" height="100" rx="10" fill={C.forest} />
+      <rect x="30" y="22" width="58" height="84" rx="6" fill="none" stroke={C.mustard} strokeDasharray="4 4" />
+      <circle cx="59" cy="50" r="14" fill={C.mustard} />
+      <path d="M53 50h12M59 44v12" stroke={C.forest} strokeWidth="3" />
+      <path d="M42 76h34M46 86h26" stroke={C.cream} />
+      <g transform="rotate(10 96 86)">
+        <rect x="76" y="62" width="40" height="44" rx="6" fill={C.white} />
+        <rect x="82" y="68" width="10" height="10" fill={INK} stroke="none" />
+        <rect x="100" y="68" width="10" height="10" fill={INK} stroke="none" />
+        <rect x="82" y="86" width="10" height="10" fill={INK} stroke="none" />
+        <path d="M100 88h4v4h6M104 96h6" strokeWidth="3" />
+        <circle cx="96" cy="58" r="4" fill={C.terracotta} />
+      </g>
+    </svg>
+  );
+}
+
+/** Warmth Recovery Radar: a radar dish finding forgotten bundles. */
+export function RadarDish(props: P & { sweep?: boolean }) {
+  const { sweep = true, ...rest } = props;
+  return (
+    <svg {...frame('0 0 130 130', rest)}>
+      <circle cx="65" cy="65" r="52" fill={C.cream} />
+      <circle cx="65" cy="65" r="36" fill="none" strokeOpacity=".35" />
+      <circle cx="65" cy="65" r="18" fill="none" strokeOpacity=".35" />
+      <motion.g
+        style={{ transformOrigin: '65px 65px', transformBox: 'view-box' }}
+        animate={sweep ? { rotate: 360 } : { rotate: 0 }}
+        transition={sweep ? { duration: 5, ease: 'linear', repeat: Infinity } : undefined}
+      >
+        <path d="M65 65 65 13a52 52 0 0 1 45 26z" fill={C.mustard} fillOpacity=".55" stroke="none" />
+        <path d="M65 65 65 13" stroke={C.mustard} strokeWidth="3" />
+      </motion.g>
+      <rect x="82" y="30" width="16" height="9" rx="4.5" fill={C.terracotta} strokeWidth="2" />
+      <rect x="34" y="78" width="18" height="10" rx="5" fill={C.forest} strokeWidth="2" />
+      <rect x="76" y="86" width="14" height="8" rx="4" fill={C.terracotta} strokeWidth="2" />
+      <circle cx="65" cy="65" r="5" fill={INK} stroke="none" />
+    </svg>
+  );
+}

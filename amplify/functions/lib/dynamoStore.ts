@@ -31,6 +31,9 @@ const ENV_KEYS: Record<TableName, string> = {
   ShelterNeed: 'TABLE_SHELTERNEED',
   Claim: 'TABLE_CLAIM',
   Activity: 'TABLE_ACTIVITY',
+  BundleEvent: 'TABLE_BUNDLEEVENT',
+  VolunteerProfile: 'TABLE_VOLUNTEERPROFILE',
+  Setting: 'TABLE_SETTING',
 };
 
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}), {

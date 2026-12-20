@@ -9,6 +9,7 @@ import type { AppSyncIdentityCognito, AppSyncResolverEvent } from 'aws-lambda';
 import { type OperationName, operations } from '../../../shared/ops';
 import type { Actor, OpResult } from '../../../shared/domain';
 import { DynamoStore } from '../lib/dynamoStore';
+import { publishNotice } from '../lib/notify';
 
 const store = new DynamoStore();
 
@@ -34,7 +35,7 @@ export const handler = async (event: AppSyncResolverEvent<Args>) => {
 
   const { actorName: _ignored, ...input } = event.arguments;
   try {
-    const result = await op({ store, actor, enforceRoles: process.env.ENFORCE_ROLES === 'true' }, input);
+    const result = await op({ store, actor, enforceRoles: process.env.ENFORCE_ROLES === 'true', notify: publishNotice }, input);
     console.log(JSON.stringify({ field, actor: actor.id, code: result.code, ok: result.ok }));
     return toGraphQL(result);
   } catch (err) {

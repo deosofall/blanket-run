@@ -1,4 +1,5 @@
 import type { Actor, OpResult, Snapshot } from '../../shared/domain';
+import type { OperationName } from '../../shared/ops';
 import type {
   AddBundleInput,
   ClaimBundleInput,
@@ -32,4 +33,6 @@ export interface BlanketApi {
   createNeed(actor: Actor, input: CreateNeedInput): Promise<OpResult>;
   addBundle(actor: Actor, input: AddBundleInput): Promise<OpResult>;
   seedDemoData(actor: Actor, input: { reset?: boolean }): Promise<OpResult>;
+  /** Any other stock operation by name (passport, radar, rescue, admin). Same rules engine, same guarantees. */
+  op(name: OperationName, actor: Actor, input: Record<string, unknown>): Promise<OpResult>;
 }

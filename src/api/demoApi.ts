@@ -8,13 +8,14 @@
  *   guarantee a DynamoDB transaction gives.
  * - A BroadcastChannel tells other tabs to refresh, like the AppSync subscription.
  */
-import type { Activity, Actor, OpResult, Snapshot } from '../../shared/domain';
+import type { Activity, Actor, BundleEvent, OpResult, Settings, Snapshot, VolunteerProfile } from '../../shared/domain';
+import { DEFAULT_SETTINGS } from '../../shared/domain';
 import { MemoryStore, type MemoryDump } from '../../shared/memoryStore';
 import { type OpContext, type OperationName, operations, seedDemoData } from '../../shared/ops';
-import type { TxItem } from '../../shared/store';
+import type { TableName, TxItem } from '../../shared/store';
 import type { BlanketApi } from './types';
 
-const STORAGE_KEY = 'blanketrun:demo:v2';
+const STORAGE_KEY = 'blanketrun:demo:v3';
 const CHANNEL = 'blanketrun-demo';
 const LOCK = 'blanketrun-demo-commit';
 
@@ -58,6 +59,23 @@ class PersistentStore extends MemoryStore {
     return !(this.dump().CollectionPoint?.length);
   }
 
+  /** The seed writes settings last, so a missing settings row means a seed was interrupted. */
+  isIncomplete() {
+    return !this.isEmpty() && !(this.dump().Setting?.length);
+  }
+
+
+  /** Deletes (demo reset) must be persisted too, or the next commit's reload would bring the rows back. */
+  override async remove(table: TableName, id: string): Promise<void> {
+    const commit = async () => {
+      this.reload();
+      await super.remove(table, id);
+      this.save();
+    };
+    if (typeof navigator !== 'undefined' && navigator.locks) await navigator.locks.request(LOCK, commit);
+    else await commit();
+  }
+
   override async transact(items: TxItem[], token?: string): Promise<void> {
     const commit = async () => {
       this.reload(); // check conditions against the newest state from any tab
@@ -76,7 +94,8 @@ export function createDemoApi(): BlanketApi {
   const store = new PersistentStore();
   const localListeners = new Set<(e?: OpResult) => void>();
 
-  const ctx = (actor: Actor): OpContext => ({ store, actor, enforceRoles: true });
+  // Demo Mode has no SNS: alerts are logged to the console (and shown in the in-app notification center).
+  const ctx = (actor: Actor): OpContext => ({ store, actor, enforceRoles: true, notify: async (n) => console.info(`[alert → ${n.audience}] ${n.subject}: ${n.message}`) });
 
   async function run(name: OperationName, actor: Actor, input: unknown): Promise<OpResult> {
     const result = await operations[name](ctx(actor), input);
@@ -88,8 +107,8 @@ export function createDemoApi(): BlanketApi {
   // First visit: load the demo city. A separate lock stops two fresh tabs seeding twice.
   const seedIfEmpty = async () => {
     store.reload();
-    if (store.isEmpty()) {
-      await seedDemoData(ctx({ id: 'system', name: 'Demo setup', isCoordinator: true }), {});
+    if (store.isEmpty() || store.isIncomplete()) {
+      await seedDemoData(ctx({ id: 'system', name: 'Demo setup', isCoordinator: true }), { reset: store.isIncomplete() });
     }
   };
   const ready = typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request('blanketrun-demo-seed', seedIfEmpty) : seedIfEmpty();
@@ -108,6 +127,9 @@ export function createDemoApi(): BlanketApi {
         needs: (d.ShelterNeed ?? []) as Snapshot['needs'],
         claims: (d.Claim ?? []) as Snapshot['claims'],
         activity,
+        bundleEvents: ((d.BundleEvent ?? []) as BundleEvent[]).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+        profiles: (d.VolunteerProfile ?? []) as VolunteerProfile[],
+        settings: ((d.Setting ?? []) as Settings[]).find((x) => x.id === 'global') ?? DEFAULT_SETTINGS,
       };
     },
     subscribe(onChange) {
@@ -128,5 +150,6 @@ export function createDemoApi(): BlanketApi {
     createNeed: (a, i) => run('createNeed', a, i),
     addBundle: (a, i) => run('addBundle', a, i),
     seedDemoData: (a, i) => run('seedDemoData', a, i),
+    op: (name, a, i) => run(name, a, i),
   };
 }

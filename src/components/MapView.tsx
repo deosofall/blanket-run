@@ -31,7 +31,13 @@ function shelterIcon(color: string, remaining: number, alert: boolean) {
   });
 }
 
-export default function MapView({ snapshot, height = 420, focusClaimIds, legend = true }: { snapshot: Snapshot; height?: number; focusClaimIds?: string[]; legend?: boolean }) {
+export interface MapLink {
+  from: { lat: number; lng: number };
+  to: { lat: number; lng: number };
+  label: string;
+}
+
+export default function MapView({ snapshot, height = 420, focusClaimIds, legend = true, links = [] }: { snapshot: Snapshot; height?: number; focusClaimIds?: string[]; legend?: boolean; links?: MapLink[] }) {
   const idx = useMemo(() => indexSnapshot(snapshot), [snapshot]);
 
   const center = useMemo<[number, number]>(() => {
@@ -69,6 +75,12 @@ export default function MapView({ snapshot, height = 420, focusClaimIds, legend 
             </Polyline>
           );
         })}
+
+        {links.map((l, i) => (
+          <Polyline key={`link-${i}`} positions={[[l.from.lat, l.from.lng], [l.to.lat, l.to.lng]]} pathOptions={{ color: '#d6a84b', weight: 4, dashArray: '2 10', lineCap: 'round', opacity: 0.95 }}>
+            <Tooltip sticky>{l.label}</Tooltip>
+          </Polyline>
+        ))}
 
         {snapshot.collectionPoints.map((p) => {
           const stock = snapshot.bundles.filter((b) => b.collectionPointId === p.id && b.status === 'AVAILABLE');
@@ -114,6 +126,7 @@ export default function MapView({ snapshot, height = 420, focusClaimIds, legend 
           <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-full bg-terracotta" />Shelter (units needed)</span>
           <span className="flex items-center gap-1.5"><i className="h-0.5 w-4 border-t-2 border-dashed border-mustard" />Claimed</span>
           <span className="flex items-center gap-1.5"><i className="h-1 w-4 rounded bg-forest" />On the way</span>
+          {links.length > 0 && <span className="flex items-center gap-1.5"><i className="h-0.5 w-4 border-t-2 border-dotted border-mustard" />Recommended match</span>}
         </div>
       )}
     </div>

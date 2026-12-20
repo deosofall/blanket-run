@@ -3,7 +3,7 @@
  * agrees on what "available", "pending" and "completed" mean.
  */
 import type { Bundle, Claim, CollectionPoint, NeedMatch, Shelter, ShelterNeed, Snapshot, Urgency } from '../../shared/domain';
-import { URGENCY_WEIGHT, isActiveClaim, rankNeedsForBundle, remainingOf } from '../../shared/domain';
+import { URGENCY_WEIGHT, isActiveClaim, isDispatchable, rankNeedsForBundle, remainingOf } from '../../shared/domain';
 import { indexSnapshot } from './format';
 
 // ---------------------------------------------------------------------------
@@ -17,7 +17,12 @@ export interface PointSummary {
   blankets: number;
   jackets: number;
   total: number;
+  /** Usable bundles in storage (New / Gently used). */
   available: Bundle[];
+  /** In storage but not dispatchable (needs cleaning / damaged). */
+  unsuitable: Bundle[];
+  conditions: Record<'NEW' | 'GENTLY_USED' | 'NEEDS_CLEANING' | 'DAMAGED', number>;
+  pendingPickups: Claim[];
   lastUpdate: string;
   level: StockLevel;
 }
@@ -27,7 +32,10 @@ export const LOW_STOCK_THRESHOLD = 30;
 export function pointSummaries(s: Snapshot): PointSummary[] {
   return s.collectionPoints.map((point) => {
     const here = s.bundles.filter((b) => b.collectionPointId === point.id);
-    const available = here.filter((b) => b.status === 'AVAILABLE');
+    const available = here.filter(isDispatchable);
+    const stored = here.filter((b) => b.status === 'AVAILABLE');
+    const conditions = { NEW: 0, GENTLY_USED: 0, NEEDS_CLEANING: 0, DAMAGED: 0 };
+    for (const b of stored) conditions[b.condition] = (conditions[b.condition] ?? 0) + b.quantity;
     const blankets = available.filter((b) => b.kind === 'BLANKET').reduce((n, b) => n + b.quantity, 0);
     const jackets = available.filter((b) => b.kind === 'JACKET').reduce((n, b) => n + b.quantity, 0);
     const total = blankets + jackets;
@@ -38,6 +46,9 @@ export function pointSummaries(s: Snapshot): PointSummary[] {
       jackets,
       total,
       available: available.sort((a, b) => b.quantity - a.quantity),
+      unsuitable: stored.filter((b) => !isDispatchable(b)),
+      conditions,
+      pendingPickups: s.claims.filter((c) => c.collectionPointId === point.id && c.status === 'CLAIMED'),
       lastUpdate,
       level: total === 0 ? 'EMPTY' : total < LOW_STOCK_THRESHOLD ? 'RUNNING_LOW' : 'WELL_STOCKED',
     };
@@ -108,7 +119,8 @@ export function shelterSummaries(s: Snapshot): ShelterSummary[] {
 // Pickups: one per bundle. Available bundles suggest the best destination.
 // ---------------------------------------------------------------------------
 
-export type PickupStage = 'AVAILABLE' | 'ASSIGNED' | 'ON_THE_WAY' | 'DELIVERED';
+/** The pickup statuses volunteers and administrators see. */
+export type PickupStage = 'AVAILABLE' | 'CLAIMED' | 'PICKUP_CONFIRMED' | 'IN_TRANSIT' | 'DELIVERED' | 'HANDOVER_REQUESTED' | 'UNSUITABLE';
 
 export interface Pickup {
   id: string; // bundle id
@@ -139,7 +151,9 @@ export function pickupList(s: Snapshot): Pickup[] {
     const point = idx.points.get(bundle.collectionPointId);
     const counts = { blankets: bundle.kind === 'BLANKET' ? bundle.quantity : 0, jackets: bundle.kind === 'JACKET' ? bundle.quantity : 0 };
     if (bundle.status === 'AVAILABLE') {
-      const suggestion = point ? rankNeedsForBundle(bundle, point, s.needs, s.shelters)[0] : undefined;
+      const ranked = point ? rankNeedsForBundle(bundle, point, s.needs, s.shelters) : [];
+      // An administrator's allocation (from the Recovery Radar) wins over the automatic suggestion.
+      const suggestion = (bundle.allocatedNeedId && ranked.find((m) => m.need.id === bundle.allocatedNeedId)) || ranked[0];
       return {
         id: bundle.id,
         code: bundle.label,
@@ -150,13 +164,23 @@ export function pickupList(s: Snapshot): Pickup[] {
         need: suggestion?.need,
         ...counts,
         priority: suggestion?.need.urgency ?? null,
-        stage: 'AVAILABLE',
+        stage: isDispatchable(bundle) ? 'AVAILABLE' : 'UNSUITABLE',
         updatedAt: bundle.updatedAt,
       };
     }
     const claim = (bundle.activeClaimId && idx.claims.get(bundle.activeClaimId)) || latestClaimByBundle.get(bundle.id);
     const need = claim ? idx.needs.get(claim.needId) : undefined;
-    const stage: PickupStage = !claim ? 'ASSIGNED' : claim.status === 'DELIVERED' ? 'DELIVERED' : claim.status === 'PICKED_UP' ? 'ON_THE_WAY' : 'ASSIGNED';
+    const stage: PickupStage = !claim
+      ? 'CLAIMED'
+      : claim.status === 'DELIVERED'
+        ? 'DELIVERED'
+        : claim.handoverStatus
+          ? 'HANDOVER_REQUESTED'
+          : claim.status === 'PICKED_UP'
+            ? claim.inTransitAt
+              ? 'IN_TRANSIT'
+              : 'PICKUP_CONFIRMED'
+            : 'CLAIMED';
     return {
       id: bundle.id,
       code: bundle.label,
@@ -190,10 +214,13 @@ export interface Stats {
   piecesDelivered: number;
   sheltersSupported: number;
   inTransit: number;
+  registeredShelters: number;
+  pendingPickups: number;
+  criticalRequests: number;
 }
 
 export function stats(s: Snapshot): Stats {
-  const available = s.bundles.filter((b) => b.status === 'AVAILABLE');
+  const available = s.bundles.filter(isDispatchable);
   const delivered = s.claims.filter((c) => c.status === 'DELIVERED');
   return {
     blanketsAvailable: available.filter((b) => b.kind === 'BLANKET').reduce((n, b) => n + b.quantity, 0),
@@ -206,5 +233,8 @@ export function stats(s: Snapshot): Stats {
     piecesDelivered: delivered.reduce((n, c) => n + (c.deliveredQuantity ?? c.quantity), 0),
     sheltersSupported: new Set(delivered.map((c) => c.shelterId)).size,
     inTransit: s.claims.filter(isActiveClaim).length,
+    registeredShelters: s.shelters.length,
+    pendingPickups: s.claims.filter((c) => c.status === 'CLAIMED').length,
+    criticalRequests: s.needs.filter((n) => n.status === 'OPEN' && n.urgency === 'CRITICAL' && remainingOf(n) > 0).length,
   };
 }

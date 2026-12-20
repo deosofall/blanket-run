@@ -10,10 +10,10 @@
  * DynamoDB calls; `src/api/mock/memoryStore.ts` emulates them in the browser.
  */
 
-export type TableName = 'CollectionPoint' | 'Shelter' | 'Bundle' | 'ShelterNeed' | 'Claim' | 'Activity';
+export type TableName = 'CollectionPoint' | 'Shelter' | 'Bundle' | 'ShelterNeed' | 'Claim' | 'Activity' | 'BundleEvent' | 'VolunteerProfile' | 'Setting';
 
 /** Named secondary indexes declared in amplify/data/resource.ts. */
-export type IndexName = 'byNeed' | 'byStatusExpiry' | 'byFeed';
+export type IndexName = 'byNeed' | 'byStatusExpiry' | 'byFeed' | 'byBundle';
 
 /**
  * A condition that must hold on the CURRENT stored item for a write to apply.

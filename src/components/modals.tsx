@@ -2,9 +2,10 @@ import { motion } from 'framer-motion';
 import { Check, HandHeart, MapPin, PackagePlus, Send, Truck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { Bundle, Claim, Condition, Fit, ItemKind, NeedStatus, ShelterNeed, Urgency } from '../../shared/domain';
-import { bundleMatchesNeed, distanceKm, isActiveClaim, kindLabel, rankNeedsForBundle, remainingOf } from '../../shared/domain';
+import { CONDITION_LABEL, bundleMatchesNeed, distanceKm, isActiveClaim, isDispatchable, kindLabel, rankNeedsForBundle, remainingOf } from '../../shared/domain';
 import { FIT_LABEL, KIND_LABEL, URGENCY_LABEL, indexSnapshot, newRequestId } from '../lib/format';
 import { go } from '../lib/router';
+import { useSmartWarmth } from '../lib/smart';
 import { useApp } from '../state/AppContext';
 import { DonationBox, DeliveryVan, ShelterHouse } from './illustrations';
 import { Button } from './motion';
@@ -36,7 +37,8 @@ export function ClaimModal({ bundle, onClose }: { bundle: Bundle; onClose: () =>
   const idx = indexSnapshot(snapshot);
   const point = idx.points.get(bundle.collectionPointId);
   const matches = useMemo(() => (point ? rankNeedsForBundle(bundle, point, snapshot.needs, snapshot.shelters) : []), [bundle, point, snapshot.needs, snapshot.shelters]);
-  const [needId, setNeedId] = useState(matches[0]?.need.id ?? '');
+  // A pickup opportunity created by an administrator is preselected.
+  const [needId, setNeedId] = useState((bundle.allocatedNeedId && matches.find((m) => m.need.id === bundle.allocatedNeedId)?.need.id) || matches[0]?.need.id || '');
   // One id per modal: a double-click sends the same requestId, so it can only claim once.
   const [requestId] = useState(newRequestId);
   const [busy, setBusy] = useState(false);
@@ -56,7 +58,7 @@ export function ClaimModal({ bundle, onClose }: { bundle: Bundle; onClose: () =>
   return (
     <Modal
       title={`Claim ${bundle.label}`}
-      subtitle={`${kindLabel(bundle.kind, bundle.fit, bundle.quantity)} · ${bundle.condition.toLowerCase()} · at ${point?.name ?? 'collection point'}`}
+      subtitle={`${kindLabel(bundle.kind, bundle.fit, bundle.quantity)} · ${CONDITION_LABEL[bundle.condition].toLowerCase()} · at ${point?.name ?? 'collection point'}`}
       onClose={onClose}
       art={<DonationBox width={64} open item={bundle.kind} />}
     >
@@ -71,7 +73,11 @@ export function ClaimModal({ bundle, onClose }: { bundle: Bundle; onClose: () =>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2 font-display font-bold">
                     {m.shelter.name}
-                    {i === 0 && <span className="chip bg-forest text-[#fff9f2]">Best match</span>}
+                    {m.need.id === bundle.allocatedNeedId ? (
+                      <span className="chip bg-mustard text-earth">Approved by {bundle.allocatedByName}</span>
+                    ) : (
+                      i === 0 && <span className="chip bg-forest text-[#fff9f2]">Best match</span>
+                    )}
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-earth-soft">
                     <PriorityBadge urgency={m.need.urgency} />
@@ -110,7 +116,7 @@ export function FindBundleModal({ need, onClose }: { need: ShelterNeed; onClose:
   const live = idx.needs.get(need.id) ?? need;
   const remaining = remainingOf(live);
   const options = snapshot.bundles
-    .filter((b) => b.status === 'AVAILABLE' && bundleMatchesNeed(b, live))
+    .filter((b) => isDispatchable(b) && bundleMatchesNeed(b, live))
     .map((b) => {
       const p = idx.points.get(b.collectionPointId);
       return { b, p, km: p && shelter ? distanceKm(p, shelter) : 0 };
@@ -163,27 +169,54 @@ export function FindBundleModal({ need, onClose }: { need: ShelterNeed; onClose:
 // Reroute after a mid-route change
 // ---------------------------------------------------------------------------
 
-export function RerouteModal({ claim, onClose }: { claim: Claim; onClose: () => void }) {
+export function RerouteModal({ claim, onClose, propose = false }: { claim: Claim; onClose: () => void; propose?: boolean }) {
   const { snapshot, api, actor, run } = useApp();
+  const smart = useSmartWarmth();
   const idx = indexSnapshot(snapshot);
   const bundle = idx.bundles.get(claim.bundleId);
   const point = idx.points.get(claim.collectionPointId);
-  const options = bundle && point ? rankNeedsForBundle({ ...bundle, quantity: claim.quantity }, point, snapshot.needs, snapshot.shelters, claim.needId) : [];
+  const current = idx.shelters.get(claim.shelterId);
+  const profile = snapshot.profiles.find((p) => p.id === claim.volunteerId);
+  // Rescue ranking: Warmth Priority first, then distance. A critical shelter beats a closer quiet one.
+  const options = (bundle && point ? rankNeedsForBundle({ ...bundle, quantity: claim.quantity }, point, snapshot.needs, snapshot.shelters, claim.needId) : [])
+    .map((m) => {
+      const priority = smart.scoreOf.get(m.shelter.id)?.score ?? 0;
+      const extraKm = current ? distanceKm(current, m.shelter) : m.distanceKm;
+      return { ...m, priority, extraKm, rank: priority * 0.7 + (Math.min(claim.quantity, m.remaining) / claim.quantity) * 20 - extraKm * 1.2 };
+    })
+    .sort((a, b) => b.rank - a.rank);
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const tooHeavy = !!profile && claim.quantity > profile.capacity;
   return (
-    <Modal title="Reroute this bundle" subtitle="Shelters that still need what you're carrying" onClose={onClose} art={<DeliveryVan width={72} moving />}>
+    <Modal
+      title={propose ? `Propose a new destination for ${claim.volunteerName}` : 'Reroute this bundle'}
+      subtitle={propose ? 'They decide: nothing moves until the volunteer approves' : "Shelters that still need what you're carrying, most urgent first"}
+      onClose={onClose}
+      art={<DeliveryVan width={72} moving />}
+    >
+      {tooHeavy && <div className="mb-3"><Callout tone="warn">{claim.volunteerName}'s profile says they carry up to {profile!.capacity} pieces; this bundle has {claim.quantity}.</Callout></div>}
+      {propose && (
+        <Field label="Note for the volunteer" hint="Optional" className="mb-4">
+          {(p) => <input {...p} className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={160} placeholder="e.g. Pushta got a truckload from the Red Cross" />}
+        </Field>
+      )}
       {options.length === 0 ? (
-        <Callout>No other shelter needs this right now. You can deliver anyway or return it to stock.</Callout>
+        <Callout>No other shelter needs this right now. The volunteer can deliver anyway or return it to stock.</Callout>
       ) : (
         <div className="grid gap-3">
-          {options.map((m) => (
+          {options.map((m, i) => (
             <div key={m.need.id} className="flex items-center gap-4 rounded-3xl border border-line bg-white p-4">
               <div className="min-w-0 flex-1">
-                <div className="font-display font-bold">{m.shelter.name}</div>
+                <div className="flex flex-wrap items-center gap-2 font-display font-bold">
+                  {m.shelter.name}
+                  {i === 0 && <span className="chip bg-forest text-[#fff9f2]">Recommended</span>}
+                </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-earth-soft">
                   <PriorityBadge urgency={m.need.urgency} />
+                  <span>Warmth Priority {Math.round(m.priority)}</span>
                   <span>needs {m.remaining} more</span>
-                  <span>{m.distanceKm.toFixed(1)} km from pickup</span>
+                  <span>{m.extraKm.toFixed(1)} km from the current destination</span>
                 </div>
               </div>
               <Button
@@ -194,12 +227,14 @@ export function RerouteModal({ claim, onClose }: { claim: Claim; onClose: () => 
                 disabled={busy}
                 onClick={async () => {
                   setBusy(true);
-                  const r = await run('Rerouted', () => api.rerouteClaim(actor, { claimId: claim.id, newNeedId: m.need.id }));
+                  const r = propose
+                    ? await run('Reroute proposed', () => api.op('proposeReroute', actor, { claimId: claim.id, needId: m.need.id, note }))
+                    : await run('Rerouted', () => api.rerouteClaim(actor, { claimId: claim.id, newNeedId: m.need.id }));
                   setBusy(false);
                   if (r.ok) onClose();
                 }}
               >
-                Go here
+                {propose ? 'Propose' : 'Go here'}
               </Button>
             </div>
           ))}
@@ -415,9 +450,10 @@ export function AddBundleModal({ collectionPointId, onClose }: { collectionPoint
     kind: 'BLANKET' as ItemKind,
     fit: 'ADULT' as Fit,
     quantity: '10',
-    condition: 'GOOD' as Condition,
+    condition: 'NEW' as Condition,
     label: '',
     notes: '',
+    sizes: '',
   });
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -468,9 +504,7 @@ export function AddBundleModal({ collectionPointId, onClose }: { collectionPoint
         <Field label="Condition">
           {(p) => (
             <select {...p} className="input" value={form.condition} onChange={(e) => set('condition', e.target.value as Condition)}>
-              <option value="NEW">New</option>
-              <option value="GOOD">Good</option>
-              <option value="WORN">Worn but usable</option>
+              {(Object.keys(CONDITION_LABEL) as Condition[]).map((c) => <option key={c} value={c}>{CONDITION_LABEL[c]}</option>)}
             </select>
           )}
         </Field>
@@ -480,6 +514,16 @@ export function AddBundleModal({ collectionPointId, onClose }: { collectionPoint
         <Field label="Notes" hint="Optional">
           {(p) => <input {...p} className="input" value={form.notes} onChange={(e) => set('notes', e.target.value)} maxLength={120} />}
         </Field>
+        {form.kind === 'JACKET' && (
+          <Field label="Size breakdown" hint='Optional, e.g. "S:2 M:4 L:4"' className="sm:col-span-2">
+            {(p) => <input {...p} className="input" value={form.sizes} onChange={(e) => set('sizes', e.target.value)} maxLength={60} />}
+          </Field>
+        )}
+        {(form.condition === 'DAMAGED' || form.condition === 'NEEDS_CLEANING') && (
+          <div className="sm:col-span-2">
+            <Callout tone="warn">This bundle will be stored and tracked, but it cannot be dispatched until a manager marks it New or Gently used.</Callout>
+          </div>
+        )}
       </div>
       <div className="mt-6 flex justify-end gap-3">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>

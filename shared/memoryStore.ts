@@ -20,6 +20,7 @@ const INDEXES: Record<QuerySpec['index'], { table: TableName; sort?: string }> =
   byNeed: { table: 'Claim', sort: 'createdAt' },
   byStatusExpiry: { table: 'Claim', sort: 'expiresAt' },
   byFeed: { table: 'Activity', sort: 'createdAt' },
+  byBundle: { table: 'BundleEvent', sort: 'createdAt' },
 };
 
 export interface MemoryStoreOptions {

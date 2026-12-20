@@ -35,7 +35,7 @@ export default function Landing() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-5 lg:grid-cols-[1.05fr_1fr]">
           <div className="relative z-10">
             <motion.span initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="eyebrow">
-              <Sparkles className="size-3.5" /> Winter drive · Delhi
+              <Sparkles className="size-3.5" /> Turning every donation into a little more warmth
             </motion.span>
             <motion.h1
               initial={{ opacity: 0, y: 24 }}

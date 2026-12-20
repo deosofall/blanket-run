@@ -26,6 +26,12 @@ Every winter, student groups, resident associations and gurdwaras collect thousa
 
 Three roles (Volunteer, Collection Point Manager, Administrator) map to Cognito groups and are enforced in the Lambda.
 
+On top of that, four **Smart Warmth** modules work as one system:
+- **Warmth Intelligence Engine**: an explainable 0–100 priority score per shelter (shortage, days of stock left, live weather, urgency, data freshness) with a confidence rating, plus Silent Need Detection that asks for verification instead of guessing.
+- **Donation Rescue Network**: reroute suggestions the volunteer must approve, admin proposals and overrides, and Rescue Relay handovers between volunteers.
+- **Digital Blanket Passport**: a QR code and an append-only history for every bundle, written in the same DynamoDB transaction as each change.
+- **Warmth Recovery Radar**: finds donations sitting idle, matches them to shelters with a reason, and alerts admins through Amazon SNS.
+
 ### The hard part
 
 - **Same bundle, two volunteers:** each claim is one DynamoDB transaction. The bundle flips only if it is still `AVAILABLE`, the shelter's pledge count moves only if the request is unchanged, and the claim is created, all or nothing. The loser is told who got it. A client request id doubles as the DynamoDB `ClientRequestToken`, so retries can't double-book.
@@ -41,7 +47,8 @@ Three roles (Volunteer, Collection Point Manager, Administrator) map to Cognito 
 | **Amazon DynamoDB** | Six tables, three GSIs, `TransactWriteItems` with condition expressions and idempotency tokens |
 | **AWS AppSync** | GraphQL reads, Lambda-backed custom mutations, and the `onStockChanged` real-time subscription |
 | **Amazon Cognito** | Volunteer sign-up/sign-in; the verified user id is what the Lambda uses to decide who may change a pickup |
-| **Amazon EventBridge** | 5-minute schedule for the sweeper |
+| **Amazon EventBridge** | 5-minute schedule for the sweeper (expired holds + Recovery Radar scan) |
+| **Amazon SNS** | Alerts topic for critical requests, reroute proposals, handovers and idle stock |
 
 The demo video shows: [the Amplify sandbox deploying / the Amplify console] · [the DynamoDB items changing during a race] · [CloudWatch logs of the stock-ops Lambda] · two browsers with two Cognito accounts racing for one bundle.
 
@@ -49,7 +56,7 @@ The demo video shows: [the Amplify sandbox deploying / the Amplify console] · [
 
 - React 19 + TypeScript + Vite frontend, Leaflet/OpenStreetMap map.
 - The business rules are written once in `shared/ops.ts` and run in the Lambda and, for offline demos, in the browser against a DynamoDB-like in-memory store.
-- Vitest suite with concurrency tests (including 10 volunteers racing for one bundle).
+- Vitest suite (26 tests) with concurrency tests (including 10 volunteers racing for one bundle and two volunteers accepting the same handover) and the full 14-step workflow.
 
 ## AI tools used
 

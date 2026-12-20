@@ -6,7 +6,8 @@
  */
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '../../amplify/data/resource';
-import type { Activity, Actor, OpResult, Snapshot } from '../../shared/domain';
+import type { Activity, Actor, BundleEvent, OpResult, Settings, Snapshot, VolunteerProfile } from '../../shared/domain';
+import { DEFAULT_SETTINGS } from '../../shared/domain';
 import type { BlanketApi } from './types';
 
 type RawResult = { data?: unknown; errors?: { message: string }[] | null };
@@ -55,14 +56,18 @@ export function createCloudApi(): BlanketApi {
     mode: 'cloud',
     async loadSnapshot(): Promise<Snapshot> {
       const limit = 1000;
-      const [collectionPoints, shelters, bundles, needs, claims, feed] = await Promise.all([
+      const [collectionPoints, shelters, bundles, needs, claims, feed, bundleEvents, profiles, settings] = await Promise.all([
         listAll((nextToken) => client.models.CollectionPoint.list({ limit, nextToken })),
         listAll((nextToken) => client.models.Shelter.list({ limit, nextToken })),
         listAll((nextToken) => client.models.Bundle.list({ limit, nextToken })),
         listAll((nextToken) => client.models.ShelterNeed.list({ limit, nextToken })),
         listAll((nextToken) => client.models.Claim.list({ limit, nextToken })),
         client.models.Activity.listActivityByFeed({ feed: 'ALL' }, { sortDirection: 'DESC', limit: 80 }),
+        listAll((nextToken) => client.models.BundleEvent.list({ limit, nextToken })),
+        listAll((nextToken) => client.models.VolunteerProfile.list({ limit, nextToken })),
+        client.models.Setting.get({ id: 'global' }),
       ]);
+      const s = settings.data as unknown as (Settings & { weights: unknown }) | null;
       return {
         collectionPoints,
         shelters,
@@ -70,6 +75,9 @@ export function createCloudApi(): BlanketApi {
         needs,
         claims,
         activity: (feed.data ?? []) as unknown as Activity[],
+        bundleEvents: (bundleEvents as BundleEvent[]).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+        profiles: profiles as VolunteerProfile[],
+        settings: s ? { ...DEFAULT_SETTINGS, ...s, weights: typeof s.weights === 'string' ? JSON.parse(s.weights) : s.weights } : DEFAULT_SETTINGS,
       } as Snapshot;
     },
     subscribe(onChange) {
@@ -97,5 +105,13 @@ export function createCloudApi(): BlanketApi {
     createNeed: (a, i) => call('createNeed', m.createNeed({ ...i, actorName: a.name })),
     addBundle: (a, i) => call('addBundle', m.addBundle({ ...i, actorName: a.name })),
     seedDemoData: (a, i) => call('seedDemoData', m.seedDemoData({ ...i, actorName: a.name })),
+    op: (name, a, i) => {
+      // Generated mutations share one shape: (args) => Promise<{ data, errors }>. AWSJSON args are sent as strings.
+      const fn = (m as unknown as Record<string, (args: Record<string, unknown>) => Promise<RawResult>>)[name];
+      if (!fn) return Promise.resolve({ ok: false, code: 'UNKNOWN_OPERATION', message: `Unknown operation ${name}`, operation: name, at: new Date().toISOString() });
+      const args: Record<string, unknown> = { ...i, actorName: a.name };
+      if (name === 'updateSettings' && args.weights) args.weights = JSON.stringify(args.weights);
+      return call(name, fn(args));
+    },
   };
 }

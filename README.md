@@ -32,6 +32,19 @@ The rules live in **one place** (`shared/ops.ts`) and run unchanged inside the L
 
 ---
 
+## Smart Warmth Operations: four modules, one system
+
+| Module | What it does | Where |
+|---|---|---|
+| **Warmth Intelligence Engine** | Explainable 0–100 Warmth Priority Score per shelter: shortage 35%, days of stock left 25%, weather 20% (live Open-Meteo forecast), reported urgency 15%, report freshness 5%. Weights are configurable. Stale or unverified data lowers a **confidence** rating and asks for verification. **Silent Need Detection** flags shelters that may be running low without a request; it never invents demand or dispatches anything. Also predicts shortages and suggests collection points. | `shared/intelligence.ts`, `#/intelligence` |
+| **Donation Rescue Network** | When a shelter's request drops mid-route, the delivery is flagged with the best alternative (ranked by priority, not just distance). **Nothing moves until the volunteer approves.** Administrators can propose a reroute or override. **Rescue Relay**: a volunteer requests a handover, the first volunteer to accept wins (conditional write), the original volunteer confirms, and responsibility transfers. Quantities stay reserved throughout; original and new destinations are both kept. | `shared/ops.ts` (`proposeReroute`, `requestHandover`, `acceptHandover`, `confirmHandover`), `#/rescue` |
+| **Digital Blanket Passport** | Every bundle has a QR code and an append-only history (`BundleEvent`, one row per state change: event ID, time, actor, place, previous and new status), written **in the same transaction** as the change. Scan with the camera, a photo, or type the label. Volunteer names are hidden from viewers who aren't staff or involved. Condition classes: New, Gently used, Needs cleaning, Damaged; only the first two can be dispatched. | `src/pages/Passport*.tsx`, `src/lib/passport.ts` |
+| **Warmth Recovery Radar** | Finds usable stock unclaimed past a threshold (default 3 days; reserved, damaged or allocated stock never counts), plus collection points with excess stock, and matches each bundle to a shelter with a written reason. An administrator turns a match into a **pickup opportunity**. The scheduled Lambda alerts administrators via **Amazon SNS**, at most once a day per bundle. | `shared/radar.ts`, `#/radar` |
+
+They share one database and one rules engine. A test (`tests/modules.test.ts`) and the Safety Lab's scenario 3 both run the brief's full 14-step story: radar → intelligence → allocation → claim → passport → shelter covered elsewhere → rescue → volunteer approves → delivery → radar and scores update.
+
+Also included: a notification center (derived from live data, read and unread state per user), an impact dashboard that keeps **demonstration data** separate from recorded results, volunteer profiles (availability, carrying capacity, optional location rounded to about 100 m), and an admin settings page with an audit trail.
+
 ## Architecture
 
 ```mermaid
@@ -130,7 +143,7 @@ blanket-run/
 ├─ amplify/                         ← AWS backend (Amplify Gen 2, TypeScript CDK)
 │  ├─ backend.ts                    ← wires auth + data + functions, grants table access
 │  ├─ auth/resource.ts              ← Cognito: email sign-in, "coordinators" + "managers" groups
-│  ├─ data/resource.ts              ← GraphQL schema: 6 DynamoDB models, 10 custom mutations, 1 subscription
+│  ├─ data/resource.ts              ← GraphQL schema: 9 DynamoDB models, 26 custom mutations, 1 subscription
 │  ├─ data/onStockChanged.js        ← AppSync JS resolver for the real-time subscription
 │  └─ functions/
 │     ├─ stock-ops/                 ← Lambda: every write (claim, release, deliver, reroute, update need…)
@@ -157,6 +170,7 @@ blanket-run/
 │     ├─ journey.tsx                ← animated delivery route + success celebration
 │     └─ Nav.tsx · ui.tsx · modals.tsx · MapView.tsx
 ├─ tests/ops.test.ts                ← concurrency tests (10 volunteers racing, idempotency, mid-route…)
+├─ tests/modules.test.ts            ← passport, radar, intelligence, rescue relay, the 14-step workflow
 ├─ docs/                            ← architecture, hackathon writeup, demo video script
 └─ amplify.yml                      ← Amplify Hosting build spec
 ```
@@ -173,7 +187,7 @@ blanket-run/
 
 ## Tech
 
-React 19 · TypeScript · Vite · Tailwind CSS 4 · Framer Motion · Lucide icons · Leaflet + OpenStreetMap · AWS Amplify Gen 2 · AWS AppSync · AWS Lambda (Node 20) · Amazon DynamoDB · Amazon Cognito · Amazon EventBridge · Vitest
+React 19 · TypeScript · Vite · Tailwind CSS 4 · Framer Motion · Lucide icons · Leaflet + OpenStreetMap · AWS Amplify Gen 2 · AWS AppSync · AWS Lambda (Node 20) · Amazon DynamoDB · Amazon Cognito · Amazon EventBridge · Amazon SNS · Open-Meteo · qrcode + jsQR · Vitest
 
 ## Credits
 

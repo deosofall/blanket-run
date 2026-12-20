@@ -9,6 +9,8 @@ import { Avatar, PageHeader } from '../components/ui';
 import { indexSnapshot, newRequestId } from '../lib/format';
 import { go } from '../lib/router';
 import { useApp } from '../state/AppContext';
+import { useSmartWarmth } from '../lib/smart';
+import { Sparkles } from 'lucide-react';
 
 interface Lane {
   who: string;
@@ -115,6 +117,67 @@ export default function Lab() {
     setLastBundle(pair.bundle.id);
   }
   const [lastBundle, setLastBundle] = useState<string | null>(null);
+  const smart = useSmartWarmth();
+  const [story, setStory] = useState<LogLine[]>([]);
+  const [storyRunning, setStoryRunning] = useState(false);
+  const [storyBundle, setStoryBundle] = useState<string | null>(null);
+
+  /** The 14-step workflow from the brief, run live: all four modules, one consistent record. */
+  async function fullStory() {
+    setStoryRunning(true);
+    setStory([]);
+    const lines: LogLine[] = [];
+    const t0 = performance.now();
+    const say = (tone: LogLine['tone'], text: string) => {
+      lines.push({ at: Math.round(performance.now() - t0), tone, text });
+      setStory([...lines]);
+    };
+    const admin: Actor = cloud ? actor : { id: 'demo-asha', name: 'Asha (administrator)', isCoordinator: true };
+    const vol: Actor = cloud ? actor : { id: 'demo-sam', name: 'Sam', isCoordinator: false };
+    const rec = smart.radar.recommendations.find((r) => r.isIdle) ?? smart.radar.recommendations[0];
+    if (!rec) {
+      say('warn', 'The radar has no match right now. Reset the demo city from the avatar menu and try again.');
+      return setStoryRunning(false);
+    }
+    const before = smart.scoreOf.get(rec.shelter.id)?.score ?? 0;
+    say('info', `① Recovery Radar: ${rec.bundle.label} (${kindLabel(rec.bundle.kind, rec.bundle.fit, rec.bundle.quantity)}) ${rec.isIdle ? `has waited ${Math.floor(rec.idleDays)} days` : 'is unclaimed'} at ${rec.point.name}.`);
+    say('info', `② Intelligence: ${rec.shelter.name} has a Warmth Priority of ${before}. ③ Recommended match: ${rec.units} pieces, ${rec.km.toFixed(1)} km.`);
+    const a = await api.op('allocateBundle', admin, { bundleId: rec.bundle.id, needId: rec.need.id });
+    say(a.ok ? 'ok' : 'warn', `④ ${admin.name}: ${a.message}`);
+    if (!a.ok) return setStoryRunning(false);
+    const c = await api.claimBundle(vol, { bundleId: rec.bundle.id, needId: rec.need.id, requestId: newRequestId() });
+    say(c.ok ? 'ok' : 'warn', `⑤ ${vol.name}: ${c.message}`);
+    if (!c.ok) return setStoryRunning(false);
+    const claimId = c.entityId!;
+    await api.markPickedUp(vol, { claimId });
+    await api.op('markInTransit', vol, { claimId });
+    say('ok', '⑥ Passport: volunteer assigned → pickup confirmed → in transit, each with time, actor and place.');
+    const need = (await api.loadSnapshot()).needs.find((n) => n.id === rec.need.id)!;
+    const r = await api.op('recordShelterReceipt', admin, { shelterId: rec.shelter.id, kind: rec.bundle.kind, quantity: Math.max(1, need.requested - need.fulfilled), source: 'another NGO' });
+    say(r.ok ? 'warn' : 'warn', `⑦ ${rec.shelter.name} receives enough from another NGO. ⑧ Rescue Network: ${r.message}`);
+    let snap = await api.loadSnapshot();
+    let claim = snap.claims.find((x) => x.id === claimId)!;
+    const alt = claim.suggestedNeedId ?? snap.needs.find((n) => n.status === 'OPEN' && n.shelterId !== rec.shelter.id && n.kind === rec.bundle.kind && (n.fit === 'ANY' || n.fit === rec.bundle.fit) && n.requested - n.pledged - n.fulfilled > 0)?.id;
+    const altName = snap.shelters.find((sh) => sh.id === snap.needs.find((n) => n.id === alt)?.shelterId)?.name;
+    if (!alt) {
+      say('warn', 'No other shelter needs this right now; the volunteer would deliver anyway or return it to stock.');
+      return setStoryRunning(false);
+    }
+    say('info', `⑨ Suggested alternative: ${altName}. Nothing moves until ${vol.name} approves.`);
+    const rr = await api.rerouteClaim(vol, { claimId, newNeedId: alt });
+    say(rr.ok ? 'ok' : 'warn', `⑩ ${vol.name} approves: ${rr.message}`);
+    const d = await api.confirmDelivery(vol, { claimId });
+    say(d.ok ? 'ok' : 'warn', `⑪ ${d.message}`);
+    snap = await api.loadSnapshot();
+    claim = snap.claims.find((x) => x.id === claimId)!;
+    const events = snap.bundleEvents.filter((e) => e.bundleId === rec.bundle.id).length;
+    say('ok', `⑫ Passport now holds ${events} entries, with both destinations (${rec.shelter.name} → ${altName}).`);
+    const stillIdle = snap.bundles.find((b) => b.id === rec.bundle.id)?.status === 'AVAILABLE';
+    say('ok', `⑬ Radar: ${rec.bundle.label} ${stillIdle ? 'is still listed' : 'is no longer idle stock'}. ⑭ Intelligence: ${rec.shelter.name} is recalculated from its new stock (open the Intelligence page).`);
+    await refresh();
+    setStoryBundle(rec.bundle.id);
+    setStoryRunning(false);
+  }
 
   const pair = pickPair();
   const winner = lanes?.find((l) => l.result?.ok);
@@ -210,6 +273,32 @@ export default function Lab() {
           )}
         </section>
       </div>
+
+      <section className="card mt-6 p-6 sm:p-8">
+        <div className="flex gap-4">
+          <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-peach-soft text-terracotta-700"><Sparkles className="size-6" /></span>
+          <div>
+            <h2 className="text-xl font-extrabold">3 · All four modules, one story (14 steps)</h2>
+            <p className="mt-1 text-sm text-earth-soft">Radar finds idle stock → Intelligence picks the shelter → admin approves → volunteer claims → passport tracks → the shelter gets covered elsewhere → rescue suggests another → volunteer approves → delivered → every module updates.</p>
+          </div>
+        </div>
+        <Button className="mt-5" variant="primary" icon={<FlaskConical className="size-4" />} disabled={storyRunning || (cloud && !canCoordinate)} onClick={fullStory}>
+          {storyRunning ? 'Running…' : 'Run the full workflow'}
+        </Button>
+        {story.length > 0 && (
+          <ol className="mt-6 grid gap-2">
+            {story.map((l, i) => (
+              <motion.li key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} className={`flex gap-3 rounded-2xl px-4 py-3 text-sm ${l.tone === 'ok' ? 'bg-forest-soft' : l.tone === 'warn' ? 'bg-mustard-soft' : 'bg-cream'}`}>
+                <span className="shrink-0 font-mono text-xs text-earth-soft">+{l.at}ms</span>
+                <span>{l.text}</span>
+              </motion.li>
+            ))}
+          </ol>
+        )}
+        {storyBundle && !storyRunning && (
+          <Button className="mt-4" size="sm" variant="secondary" iconAfter={<ArrowRight className="size-4" />} onClick={() => go(`passport/${storyBundle}`)}>Open the bundle's passport</Button>
+        )}
+      </section>
 
       <Reveal className="mt-8">
         <section className="card p-6 sm:p-8">
