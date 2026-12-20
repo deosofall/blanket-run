@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
+import { StrictMode, useCallback, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Actor } from '../shared/domain';
 import { createDemoApi } from './api/demoApi';
@@ -37,9 +37,6 @@ function DemoRoot() {
     savePersona(a);
     setActor(a);
   }, []);
-  useEffect(() => {
-    document.title = `Blanket Run · ${actor.name}`;
-  }, [actor]);
   return (
     <AppProvider api={api} actor={actor} canCoordinate={actor.isCoordinator} switchPersona={switchPersona}>
       <App />

@@ -28,7 +28,7 @@ It is built on **AWS Amplify Gen 2, AWS Lambda and Amazon DynamoDB** (plus Cogni
 | **Someone claims a bundle and never shows up** | A **scheduled Lambda** (EventBridge, every 5 minutes) releases claims not picked up within 90 minutes, back into stock. |
 | **Everyone needs to see changes instantly** | Every write is an AppSync mutation, and the **`onStockChanged` subscription** fans the result out to every open screen over WebSockets. |
 
-The rules live in **one place** (`shared/ops.ts`) and run unchanged inside the Lambda (against DynamoDB) and in the browser's Demo Mode (against a DynamoDB-like in-memory store). The **Race lab** screen lets anyone trigger both races live.
+The rules live in **one place** (`shared/ops.ts`) and run unchanged inside the Lambda (against DynamoDB) and in the browser's Demo Mode (against a DynamoDB-like in-memory store). The **Safety lab** page lets anyone trigger both races live.
 
 ---
 
@@ -37,7 +37,7 @@ The rules live in **one place** (`shared/ops.ts`) and run unchanged inside the L
 ```mermaid
 flowchart LR
   subgraph Browser["React app (Vite) · Amplify Hosting"]
-    UI[Live board · Stock · Shelters · My runs · Race lab]
+    UI[Home · Dashboard · Collection points · Shelter requests · Pickups + tracking · Safety lab]
   end
 
   UI -- "sign in" --> Cognito[(Amazon Cognito<br/>user pool)]
@@ -67,9 +67,9 @@ npm run dev
 Open http://localhost:5173. With no backend deployed, the app starts in **Demo Mode**: a demo city (Delhi: 5 collection points, 6 shelters, 16 bundles, 10 requests) loads into your browser, and the same operations code the Lambda runs handles every action.
 
 **Try this:**
-1. Open **Race lab** → *Race for BL-101*: two volunteers claim the same bundle in the same instant. One wins, one is told who won, and the request is pledged **once**.
-2. Race lab → *Run the scenario*: you pick up a bundle, then the shelter cuts its request. Your pickup is flagged with a reroute suggestion. Open **My runs** to reroute it.
-3. Open a **second browser tab**. It becomes a different volunteer (switch persona top-right). Claim something in one tab and watch the other update.
+1. Open the **Safety lab** (avatar menu) → *Race for BL-101*: two volunteers claim the same bundle in the same instant. One wins, one is told who won, and the request is pledged **once**.
+2. Safety lab → *Run the scenario*: you collect a bundle, then the shelter cuts its request. Your pickup is flagged with a reroute suggestion. Click *Resolve it on the pickup* to reroute it.
+3. Open a **second browser tab**. It becomes a different volunteer (switch account from the avatar menu). Claim something in one tab and watch the other update.
 
 Add `?demo` to the URL to force Demo Mode even after you deploy a backend.
 
@@ -100,12 +100,20 @@ Remove it when you're done: `npx ampx sandbox delete`.
 2. AWS Console → **AWS Amplify** → *Create new app* → GitHub → pick the repo and branch.
 3. Amplify reads [`amplify.yml`](amplify.yml), deploys the backend with `ampx pipeline-deploy`, builds the frontend and serves it on an `*.amplifyapp.com` URL.
 
-### Roles (optional)
+### Roles
 
-By default any signed-in user can post and edit shelter requests, which keeps judging and demos frictionless. To restrict this to coordinators:
+Three roles, each a Cognito user group:
+
+| Role | Cognito group | Can |
+|---|---|---|
+| **Volunteer** | none (any signed-in user) | Claim, collect, deliver, reroute and release their own pickups |
+| **Collection Point Manager** | `managers` | Everything a volunteer can, plus log donated bundles into inventory |
+| **Administrator** | `coordinators` | Everything, plus post and update shelter requests and load demo data |
+
+Demo Mode always enforces these roles (switch accounts from the avatar menu). In the cloud, any signed-in user can edit requests by default, which keeps judging frictionless. To enforce roles there:
 
 1. Set `ENFORCE_ROLES: 'true'` in [`amplify/functions/stock-ops/resource.ts`](amplify/functions/stock-ops/resource.ts), and `VITE_ENFORCE_ROLES=true` for the frontend build.
-2. In the Cognito console, add trusted users to the **`coordinators`** group.
+2. In the Cognito console, add users to the **`coordinators`** or **`managers`** group.
 
 Volunteers can always claim, pick up, deliver, reroute and release **their own** pickups. The Lambda checks the Cognito `sub`.
 
@@ -121,7 +129,7 @@ Everything used here is serverless and pay-per-request. A hackathon or small vol
 blanket-run/
 ├─ amplify/                         ← AWS backend (Amplify Gen 2, TypeScript CDK)
 │  ├─ backend.ts                    ← wires auth + data + functions, grants table access
-│  ├─ auth/resource.ts              ← Cognito: email sign-in, "coordinators" group
+│  ├─ auth/resource.ts              ← Cognito: email sign-in, "coordinators" + "managers" groups
 │  ├─ data/resource.ts              ← GraphQL schema: 6 DynamoDB models, 10 custom mutations, 1 subscription
 │  ├─ data/onStockChanged.js        ← AppSync JS resolver for the real-time subscription
 │  └─ functions/
@@ -134,13 +142,20 @@ blanket-run/
 │  ├─ store.ts                      ← Store interface shaped like DynamoDB (conditions, transactions)
 │  ├─ memoryStore.ts                ← in-memory DynamoDB emulator (Demo Mode + tests)
 │  └─ seed.ts                       ← demo city
-├─ src/                             ← React 19 frontend
+├─ src/                             ← React 19 + Tailwind CSS 4 + Framer Motion frontend
 │  ├─ main.tsx · cloudRoot.tsx      ← picks Demo Mode or Cloud mode (Cognito Authenticator)
+│  ├─ App.tsx                       ← shell: nav, Warmth Trail, page transitions, toasts
 │  ├─ api/cloudApi.ts               ← Amplify Data client: models, mutations, subscription
 │  ├─ api/demoApi.ts                ← same API in the browser (localStorage + Web Locks + BroadcastChannel)
-│  ├─ state/AppContext.tsx          ← snapshot, live refresh, toasts
-│  ├─ views/                        ← Dashboard, StockView, SheltersView, MyRunsView, RaceLabView
-│  └─ components/                   ← MapView (Leaflet), modals, feed, UI kit
+│  ├─ state/AppContext.tsx          ← snapshot, live refresh, toasts, celebrations
+│  ├─ lib/derive.ts                 ← view models: point inventory, shelter summaries, pickups, stats
+│  ├─ pages/                        ← Landing, Dashboard, CollectionPoints, ShelterRequests, Pickups,
+│  │                                   PickupDetail (tracking), About, Join (registration), Lab (race demo)
+│  └─ components/
+│     ├─ illustrations.tsx          ← hand-built SVG art: blankets, jackets, box, van, shelter, volunteer
+│     ├─ motion.tsx                 ← Warmth Trail cursor light, snow drift, count-up, spring buttons
+│     ├─ journey.tsx                ← animated delivery route + success celebration
+│     └─ Nav.tsx · ui.tsx · modals.tsx · MapView.tsx
 ├─ tests/ops.test.ts                ← concurrency tests (10 volunteers racing, idempotency, mid-route…)
 ├─ docs/                            ← architecture, hackathon writeup, demo video script
 └─ amplify.yml                      ← Amplify Hosting build spec
@@ -158,7 +173,7 @@ blanket-run/
 
 ## Tech
 
-React 19 · TypeScript · Vite · Leaflet + OpenStreetMap · AWS Amplify Gen 2 · AWS AppSync · AWS Lambda (Node 20) · Amazon DynamoDB · Amazon Cognito · Amazon EventBridge · Vitest
+React 19 · TypeScript · Vite · Tailwind CSS 4 · Framer Motion · Lucide icons · Leaflet + OpenStreetMap · AWS Amplify Gen 2 · AWS AppSync · AWS Lambda (Node 20) · Amazon DynamoDB · Amazon Cognito · Amazon EventBridge · Vitest
 
 ## Credits
 

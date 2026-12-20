@@ -7,7 +7,7 @@ import '@aws-amplify/ui-react/styles.css';
 import type { Actor } from '../shared/domain';
 import { createCloudApi } from './api/cloudApi';
 import { App } from './App';
-import { IconSnow } from './components/Icons';
+import { FoldedBlanket } from './components/illustrations';
 import { enforceRolesInUi } from './config';
 import { AppProvider } from './state/AppContext';
 
@@ -17,14 +17,15 @@ const theme: Theme = {
     colors: {
       brand: {
         primary: {
-          10: '#fff7ed',
-          80: '#ea580c',
-          90: '#c2410c',
-          100: '#9a3412',
+          10: '#fbe8da',
+          80: '#b65a2c',
+          90: '#9c4b22',
+          100: '#7e3c1b',
         },
       },
     },
-    radii: { small: '8px', medium: '10px', large: '14px' },
+    radii: { small: '12px', medium: '16px', large: '24px' },
+    fonts: { default: { variable: { value: 'Inter, sans-serif' }, static: { value: 'Inter, sans-serif' } } },
   },
 };
 
@@ -33,16 +34,16 @@ export function mountCloud(root: Root, outputs: Record<string, unknown>) {
   root.render(
     <StrictMode>
       <ThemeProvider theme={theme}>
-        <div className="auth-wrap">
+        <div className="flex min-h-screen items-center justify-center bg-ivory px-4 py-10">
           <Authenticator
             signUpAttributes={['preferred_username']}
             formFields={{ signUp: { preferred_username: { label: 'Name volunteers will see', placeholder: 'e.g. Priya', isRequired: true, order: 1 } } }}
             components={{
               Header: () => (
-                <div className="auth-brand">
-                  <span className="brand-mark"><IconSnow size={22} /></span>
-                  <h1>Blanket Run</h1>
-                  <p>Turn donated blankets and jackets into deliveries, without double-booking a single bundle.</p>
+                <div className="mb-6 flex flex-col items-center text-center">
+                  <span className="grid size-16 place-items-center rounded-3xl bg-peach-soft"><FoldedBlanket width={46} /></span>
+                  <h1 className="mt-4 font-display text-3xl font-extrabold text-earth">Blanket<span className="text-terracotta">Run</span></h1>
+                  <p className="mt-2 max-w-sm text-earth-soft">A little warmth goes a long way. Sign in to see donations, shelter requests and pickups.</p>
                 </div>
               ),
             }}
@@ -67,13 +68,14 @@ function CloudApp({ signOut }: { signOut: () => void }) {
         id: user.userId, // Cognito sub — the same id the Lambda sees in event.identity.sub
         name: attrs.preferred_username || attrs.email?.split('@')[0] || user.username,
         isCoordinator: groups.includes('coordinators'),
+        isManager: groups.includes('managers'),
       });
     })();
   }, []);
 
   if (!actor) {
     return (
-      <div className="loading full"><span className="spinner" /> Signing you in…</div>
+      <div className="grid min-h-screen place-items-center bg-ivory font-display font-bold text-earth">Signing you in…</div>
     );
   }
   return (

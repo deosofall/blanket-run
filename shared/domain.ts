@@ -121,7 +121,16 @@ export interface Snapshot {
 export interface Actor {
   id: string;
   name: string;
+  /** Administrator (Cognito group "coordinators"): manages shelter requests and every pickup. */
   isCoordinator: boolean;
+  /** Collection Point Manager (Cognito group "managers"): logs donated stock into inventory. */
+  isManager?: boolean;
+}
+
+export type Role = 'ADMIN' | 'MANAGER' | 'VOLUNTEER';
+
+export function roleOf(a: Pick<Actor, 'isCoordinator' | 'isManager'>): Role {
+  return a.isCoordinator ? 'ADMIN' : a.isManager ? 'MANAGER' : 'VOLUNTEER';
 }
 
 /** Every mutation returns this shape. It is also the payload of the real-time `onStockChanged` subscription. */

@@ -143,6 +143,13 @@ function requireCoordinator(ctx: OpContext, operation: string): OpResult | null 
   return null;
 }
 
+function requireStockManager(ctx: OpContext, operation: string): OpResult | null {
+  if (ctx.enforceRoles && !ctx.actor.isCoordinator && !ctx.actor.isManager) {
+    return result(ctx, operation, false, 'FORBIDDEN', 'Only collection point managers and administrators can log stock.');
+  }
+  return null;
+}
+
 /** A pickup can be changed by the volunteer who holds it, or by a coordinator. Always enforced. */
 function canActOnClaim(ctx: OpContext, claim: Claim): boolean {
   return claim.volunteerId === ctx.actor.id || ctx.actor.isCoordinator;
@@ -604,6 +611,8 @@ export interface AddBundleInput {
 
 export async function addBundle(ctx: OpContext, input: AddBundleInput): Promise<OpResult> {
   const op = 'addBundle';
+  const denied = requireStockManager(ctx, op);
+  if (denied) return denied;
   const point = await ctx.store.get<CollectionPoint>('CollectionPoint', input.collectionPointId);
   if (!point) return result(ctx, op, false, 'NOT_FOUND', 'Collection point not found.', input.collectionPointId);
   const quantity = Math.max(1, Math.round(input.quantity));
@@ -677,6 +686,7 @@ export async function seedDemoData(ctx: OpContext, input: { reset?: boolean | nu
   push('Shelter', seed.shelters);
   push('Bundle', seed.bundles);
   push('ShelterNeed', seed.needs);
+  push('Claim', seed.claims);
   push('Activity', seed.activity);
   for (let i = 0; i < puts.length; i += 25) {
     await ctx.store.transact(puts.slice(i, i + 25));

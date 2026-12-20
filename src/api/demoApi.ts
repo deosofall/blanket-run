@@ -14,7 +14,7 @@ import { type OpContext, type OperationName, operations, seedDemoData } from '..
 import type { TxItem } from '../../shared/store';
 import type { BlanketApi } from './types';
 
-const STORAGE_KEY = 'blanketrun:demo:v1';
+const STORAGE_KEY = 'blanketrun:demo:v2';
 const CHANNEL = 'blanketrun-demo';
 const LOCK = 'blanketrun-demo-commit';
 

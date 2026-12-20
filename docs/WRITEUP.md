@@ -14,13 +14,17 @@ Every winter, student groups, resident associations and gurdwaras collect thousa
 
 ## What we built
 
-**Blanket Run** is a live board with five screens:
+**Blanket Run** is a warm, illustrated web app (design theme: *Warmth in Motion*) with these pages:
 
-1. **Live board**: stock, outstanding needs, pickups in progress, deliveries today and double-claims prevented, on a map with active routes and a live activity feed.
-2. **Collection points**: every sealed bundle (kind, size, quantity, condition). *Claim* ranks shelters by urgency, how much of the bundle is useful there, and distance.
-3. **Shelters**: each request shows a bar of delivered / on the way / still needed (and red surplus if the shelter cut the request mid-route). Coordinators post and update requests.
-4. **My runs**: a volunteer's pickups as claim → picked up → delivered, with a hold timer. When a shelter changes its request mid-route, the card turns red with one-tap **reroute to the suggested shelter**, **deliver anyway**, or **return to stock**.
-5. **Race lab**: triggers the two hard problems live against the real backend, so anyone can see the guarantees hold.
+1. **Home**: what the drive is, how it works, live previews of collection points and urgent shelters, an animated delivery journey, and live impact numbers.
+2. **Dashboard**: blankets and jackets available, active collection points, pending requests, available pickups and completed deliveries, plus urgent needs, recent activity, an inventory overview and a live map.
+3. **Collection points**: each point's blankets, jackets, total, last update and stock level. Cards unfold to show every sealed bundle. Managers log new donations.
+4. **Shelter requests**: blankets and jackets requested per shelter, priority, request date and a delivered / on the way / still needed bar. Administrators post and update requests.
+5. **Volunteer pickups**: every bundle as a pickup card (ID, route, quantities, priority, status, volunteer), filtered by Available, My pickups, In progress and Completed. *Claim* ranks shelters by urgency, how much of the bundle is useful there, and distance.
+6. **Pickup tracking**: a five-step tracker (available → assigned → collected → on the way → delivered) with an animated van on the route. If a shelter changes its request mid-route, the volunteer gets one-tap **reroute to the suggested shelter**, **deliver anyway**, or **return to stock**.
+7. **Safety lab**: triggers the two hard problems live against the real backend, so anyone can see the guarantees hold.
+
+Three roles (Volunteer, Collection Point Manager, Administrator) map to Cognito groups and are enforced in the Lambda.
 
 ### The hard part
 

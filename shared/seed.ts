@@ -2,13 +2,14 @@
  * Demo city: a winter night in Delhi. Names are illustrative, coordinates approximate.
  * Used by `seedDemoData` (cloud) and by Demo Mode (browser).
  */
-import type { Activity, Bundle, CollectionPoint, Condition, Fit, ItemKind, Shelter, ShelterNeed, Urgency } from './domain';
+import type { Activity, Bundle, Claim, CollectionPoint, Condition, Fit, ItemKind, Shelter, ShelterNeed, Urgency } from './domain';
 
 export interface Seed {
   collectionPoints: CollectionPoint[];
   shelters: Shelter[];
   bundles: Bundle[];
   needs: ShelterNeed[];
+  claims: Claim[];
   activity: Activity[];
 }
 
@@ -104,6 +105,45 @@ export function buildSeed(now: Date, id: () => string): Seed {
     need(hospital, 'BLANKET', 'ADULT', 30, 'HIGH', 'Attendants sleeping outdoors', 30),
   ];
 
+  // ---- Yesterday's runs: requests that were filled and delivered, so the impact numbers start with a story.
+  const history: { s: Shelter; cp: CollectionPoint; kind: ItemKind; fit: Fit; qty: number; who: [string, string]; hoursAgo: number }[] = [
+    { s: kgate, cp: karol, kind: 'BLANKET', fit: 'ADULT', qty: 12, who: ['demo-priya', 'Priya'], hoursAgo: 26 },
+    { s: skk, cp: lajpat, kind: 'JACKET', fit: 'ADULT', qty: 10, who: ['demo-rahul', 'Rahul'], hoursAgo: 23 },
+    { s: pushta, cp: campus, kind: 'BLANKET', fit: 'ADULT', qty: 15, who: ['demo-sam', 'Sam'], hoursAgo: 20 },
+    { s: nizam, cp: dwarka, kind: 'BLANKET', fit: 'CHILD', qty: 8, who: ['demo-priya', 'Priya'], hoursAgo: 18 },
+    { s: hospital, cp: mayur, kind: 'JACKET', fit: 'ADULT', qty: 11, who: ['demo-kabir', 'Kabir'], hoursAgo: 15 },
+  ];
+  const claims: Claim[] = [];
+  for (const h of history) {
+    const at = (extraMin: number) => t(h.hoursAgo * 60 - extraMin);
+    const filled: ShelterNeed = { ...need(h.s, h.kind, h.fit, h.qty, 'HIGH', 'Filled yesterday', h.hoursAgo * 60 + 120), fulfilled: h.qty, status: 'FILLED' };
+    const b: Bundle = { ...bundle(h.cp, h.kind, h.fit, h.qty, 'GOOD'), status: 'DELIVERED', claimedByName: h.who[1], ...base(h.hoursAgo * 60 + 60) };
+    const claimId = id();
+    b.activeClaimId = claimId;
+    b.updatedAt = at(80);
+    claims.push({
+      id: claimId,
+      bundleId: b.id,
+      needId: filled.id,
+      shelterId: h.s.id,
+      collectionPointId: h.cp.id,
+      volunteerId: h.who[0],
+      volunteerName: h.who[1],
+      quantity: h.qty,
+      pledged: h.qty,
+      status: 'DELIVERED',
+      expiresAt: at(-90),
+      pickedUpAt: at(30),
+      deliveredAt: at(80),
+      deliveredQuantity: h.qty,
+      createdAt: at(0),
+      updatedAt: at(80),
+      version: 4,
+    });
+    bundles.push(b);
+    needs.push({ ...filled, updatedAt: at(80) });
+  }
+
   const act = (minutesAgo: number, type: string, severity: Activity['severity'], actorName: string, message: string): Activity => ({
     id: id(),
     feed: 'ALL',
@@ -123,5 +163,5 @@ export function buildSeed(now: Date, id: () => string): Seed {
     act(20, 'INTAKE', 'INFO', 'Student union', 'North Campus Donation Booth logged 3 bundles from the hostel drive.'),
   ];
 
-  return { collectionPoints: points, shelters, bundles, needs, activity };
+  return { collectionPoints: points, shelters, bundles, needs, claims, activity };
 }

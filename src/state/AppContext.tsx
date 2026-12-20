@@ -9,20 +9,30 @@ export interface Toast {
   message: string;
 }
 
+export interface Celebration {
+  title: string;
+  message: string;
+}
+
 interface AppState {
   api: BlanketApi;
   actor: Actor;
   /** True if the UI should show coordinator tools (the server still enforces roles). */
   canCoordinate: boolean;
+  /** Collection point managers and administrators can log donated stock. */
+  canManageStock: boolean;
   snapshot: Snapshot | null;
   loading: boolean;
   lastSync: Date | null;
   refresh: () => Promise<void>;
   /** Run an operation, show a toast for the outcome, refresh data. */
-  run: (label: string, fn: () => Promise<OpResult>, opts?: { quiet?: boolean }) => Promise<OpResult>;
+  run: (label: string, fn: () => Promise<OpResult>, opts?: { quiet?: boolean; toastOnFail?: boolean }) => Promise<OpResult>;
   toasts: Toast[];
   pushToast: (t: Omit<Toast, 'id'>) => void;
   dismissToast: (id: number) => void;
+  celebration: Celebration | null;
+  celebrate: (c: Celebration) => void;
+  clearCelebration: () => void;
   switchPersona?: (actor: Actor) => void;
   signOut?: () => void;
 }
@@ -46,6 +56,8 @@ export function AppProvider(props: {
   const [loading, setLoading] = useState(true);
   const [lastSync, setLastSync] = useState<Date | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [celebration, setCelebration] = useState<Celebration | null>(null);
+  const clearCelebration = useCallback(() => setCelebration(null), []);
   const toastId = useRef(0);
   const inflight = useRef<Promise<void> | null>(null);
   const debounce = useRef<number | undefined>(undefined);
@@ -86,14 +98,14 @@ export function AppProvider(props: {
   }, [api, refresh]);
 
   const run = useCallback(
-    async (label: string, fn: () => Promise<OpResult>, opts?: { quiet?: boolean }) => {
+    async (label: string, fn: () => Promise<OpResult>, opts?: { quiet?: boolean; toastOnFail?: boolean }) => {
       let r: OpResult;
       try {
         r = await fn();
       } catch (err) {
         r = { ok: false, code: 'CLIENT_ERROR', message: (err as Error).message, operation: label, at: new Date().toISOString() };
       }
-      if (!opts?.quiet) {
+      if (!opts?.quiet || (opts.toastOnFail && !r.ok)) {
         pushToast({
           tone: r.ok ? 'success' : CONFLICT_CODES.has(r.code) ? 'warning' : 'error',
           title: r.ok ? label : r.code === 'BUNDLE_TAKEN' ? 'Someone got there first' : r.code === 'STALE_NEED' ? 'Edited by someone else' : `${label} didn't go through`,
@@ -111,6 +123,7 @@ export function AppProvider(props: {
       api,
       actor: props.actor,
       canCoordinate: props.canCoordinate,
+      canManageStock: props.canCoordinate || !!props.actor.isManager,
       snapshot: snapshot ?? EMPTY,
       loading,
       lastSync,
@@ -119,10 +132,13 @@ export function AppProvider(props: {
       toasts,
       pushToast,
       dismissToast,
+      celebration,
+      celebrate: setCelebration,
+      clearCelebration,
       switchPersona: props.switchPersona,
       signOut: props.signOut,
     }),
-    [api, props.actor, props.canCoordinate, props.switchPersona, props.signOut, snapshot, loading, lastSync, refresh, run, toasts, pushToast, dismissToast],
+    [api, props.actor, props.canCoordinate, props.switchPersona, props.signOut, snapshot, loading, lastSync, refresh, run, toasts, pushToast, dismissToast, celebration, clearCelebration],
   );
 
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>;

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MemoryStore } from '../shared/memoryStore';
 import {
+  addBundle,
   claimBundle,
   confirmDelivery,
   expireStaleClaims,
@@ -17,12 +18,17 @@ import { bundleMatchesNeed, remainingOf } from '../shared/domain';
 const priya: Actor = { id: 'u-priya', name: 'Priya', isCoordinator: false };
 const sam: Actor = { id: 'u-sam', name: 'Sam', isCoordinator: false };
 const coord: Actor = { id: 'u-coord', name: 'Coordinator Asha', isCoordinator: true };
+const meera: Actor = { id: 'u-meera', name: 'Meera', isCoordinator: false, isManager: true };
 
 let store: MemoryStore;
 const ctx = (actor: Actor, extra: Partial<OpContext> = {}): OpContext => ({ store, actor, enforceRoles: true, ...extra });
 
 async function bundles() {
-  return store.scan<Bundle>('Bundle');
+  return (await store.scan<Bundle>('Bundle')).filter((b) => b.status === 'AVAILABLE');
+}
+/** Claims made during the test (the seed also contains yesterday's delivered runs). */
+async function newClaims() {
+  return (await store.scan<Claim>('Claim')).filter((c) => c.status !== 'DELIVERED' || !c.volunteerId.startsWith('demo-'));
 }
 async function needs() {
   return store.scan<ShelterNeed>('ShelterNeed');
@@ -56,7 +62,7 @@ describe('two volunteers claim the same bundle', () => {
 
     const freshNeed = (await store.get<ShelterNeed>('ShelterNeed', need.id))!;
     expect(freshNeed.pledged).toBe(bundle.quantity);
-    const claims = await store.scan<Claim>('Claim');
+    const claims = await newClaims();
     expect(claims).toHaveLength(1);
     const activity = await store.scan<{ type: string }>('Activity');
     expect(activity.some((x) => x.type === 'CONFLICT')).toBe(true);
@@ -67,7 +73,7 @@ describe('two volunteers claim the same bundle', () => {
     const crowd = Array.from({ length: 10 }, (_, i) => ({ id: `u${i}`, name: `V${i}`, isCoordinator: false }));
     const results = await Promise.all(crowd.map((a) => claimBundle(ctx(a), { bundleId: bundle.id, needId: need.id })));
     expect(results.filter((r) => r.ok)).toHaveLength(1);
-    expect((await store.scan<Claim>('Claim')).length).toBe(1);
+    expect((await newClaims()).length).toBe(1);
   });
 
   it('a double-tap with the same requestId is idempotent', async () => {
@@ -78,7 +84,7 @@ describe('two volunteers claim the same bundle', () => {
       claimBundle(ctx(priya), { bundleId: bundle.id, needId: need.id, requestId }),
     ]);
     expect(a.ok && b.ok).toBe(true);
-    expect((await store.scan<Claim>('Claim')).length).toBe(1);
+    expect((await newClaims()).length).toBe(1);
   });
 
   it('two different bundles racing for the last units of one need never over-pledge', async () => {
@@ -165,5 +171,15 @@ describe('lifecycle', () => {
     const { expired } = await expireStaleClaims(ctx({ id: 'system', name: 'Expiry sweeper', isCoordinator: true }, { now: later }));
     expect(expired).toBe(1);
     expect((await store.get<Bundle>('Bundle', bundle.id))!.status).toBe('AVAILABLE');
+  });
+
+  it('only managers and administrators can log stock', async () => {
+    const [point] = await store.scan<{ id: string }>('CollectionPoint');
+    const input = { collectionPointId: point.id, kind: 'BLANKET' as const, fit: 'ADULT' as const, quantity: 8, condition: 'NEW' as const };
+    const before = (await bundles()).length;
+    expect((await addBundle(ctx(priya), input)).code).toBe('FORBIDDEN');
+    expect((await addBundle(ctx(meera), input)).ok).toBe(true);
+    expect((await addBundle(ctx(coord), input)).ok).toBe(true);
+    expect((await bundles()).length).toBe(before + 2);
   });
 });

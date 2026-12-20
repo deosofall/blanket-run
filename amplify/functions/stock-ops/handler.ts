@@ -24,6 +24,7 @@ export const handler = async (event: AppSyncResolverEvent<Args>) => {
     // Display name comes from the client (preferred_username / email); identity is from the verified token.
     name: (event.arguments.actorName || identity?.username || 'Volunteer').toString().slice(0, 60),
     isCoordinator: groups.includes('coordinators'),
+    isManager: groups.includes('managers'),
   };
 
   const op = operations[field];

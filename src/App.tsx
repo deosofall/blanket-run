@@ -1,159 +1,142 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { isActiveClaim } from '../shared/domain';
-import { IconFlask, IconHome, IconBox, IconMap, IconRefresh, IconRoute, IconSnow, IconUser } from './components/Icons';
-import { Toasts } from './components/ui';
-import { DEMO_PERSONAS } from './personas';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { Database } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { Celebration } from './components/journey';
+import { Button, WarmthTrail } from './components/motion';
+import { BottomNav, Brand, NAV, TopNav } from './components/Nav';
+import { Skeleton, Toasts } from './components/ui';
+import { href, useRoute } from './lib/router';
 import { useApp } from './state/AppContext';
-import { Dashboard } from './views/Dashboard';
-import { MyRunsView } from './views/MyRunsView';
-import { RaceLabView } from './views/RaceLabView';
-import { SheltersView } from './views/SheltersView';
-import { StockView } from './views/StockView';
 
-const VIEWS = ['board', 'stock', 'shelters', 'runs', 'lab'] as const;
-type View = (typeof VIEWS)[number];
+// Pages are split into their own chunks so the landing page loads light.
+const Landing = lazy(() => import('./pages/Landing'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const CollectionPoints = lazy(() => import('./pages/CollectionPoints'));
+const ShelterRequests = lazy(() => import('./pages/ShelterRequests'));
+const Pickups = lazy(() => import('./pages/Pickups'));
+const PickupDetail = lazy(() => import('./pages/PickupDetail'));
+const About = lazy(() => import('./pages/About'));
+const Join = lazy(() => import('./pages/Join'));
+const Lab = lazy(() => import('./pages/Lab'));
 
-function viewFromHash(): View {
-  const h = window.location.hash.replace(/^#\/?/, '') as View;
-  return VIEWS.includes(h) ? h : 'board';
-}
+const TITLES: Record<string, string> = {
+  home: 'A little warmth goes a long way',
+  dashboard: 'Dashboard',
+  points: 'Collection Points',
+  shelters: 'Shelter Requests',
+  pickups: 'Volunteer Pickups',
+  about: 'About',
+  join: 'Become a Volunteer',
+  lab: 'Safety lab',
+};
 
 export function App() {
-  const { snapshot, actor, api, lastSync, refresh, loading, switchPersona, signOut, run, canCoordinate } = useApp();
-  const [view, setView] = useState<View>(viewFromHash);
+  const route = useRoute();
+  const { actor } = useApp();
+  const page = route.page in TITLES ? route.page : 'home';
 
   useEffect(() => {
-    const onHash = () => {
-      setView(viewFromHash());
-      window.scrollTo({ top: 0 });
-    };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
-
-  const go = (v: string) => {
-    window.location.hash = `/${v}`;
-    window.scrollTo({ top: 0 });
-  };
-
-  const myActive = snapshot.claims.filter((c) => c.volunteerId === actor.id && isActiveClaim(c));
-  const myAlerts = myActive.filter((c) => c.alert).length;
-
-  const nav: { id: View; label: string; icon: ReactNode; badge?: number; alert?: boolean }[] = [
-    { id: 'board', label: 'Live board', icon: <IconMap /> },
-    { id: 'stock', label: 'Collection points', icon: <IconBox /> },
-    { id: 'shelters', label: 'Shelters', icon: <IconHome /> },
-    { id: 'runs', label: 'My runs', icon: <IconRoute />, badge: myActive.length || undefined, alert: myAlerts > 0 },
-    { id: 'lab', label: 'Race lab', icon: <IconFlask /> },
-  ];
-
-  async function resetDemo() {
-    if (!confirm('Reset the demo city? Every bundle, request and pickup goes back to the starting data.')) return;
-    await run('Demo reset', () => api.seedDemoData({ id: 'system', name: actor.name, isCoordinator: true }, { reset: true }));
-  }
+    document.title = `${route.param ? 'Pickup' : TITLES[page]} · Blanket Run`;
+  }, [page, route.param]);
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark"><IconSnow size={20} /></span>
-          <div>
-            <strong>Blanket Run</strong>
-            <span>warmth, delivered</span>
-          </div>
-        </div>
-        <nav>
-          {nav.map((n) => (
-            <a key={n.id} href={`#/${n.id}`} className={`nav-item ${view === n.id ? 'active' : ''}`}>
-              {n.icon}
-              <span>{n.label}</span>
-              {n.badge !== undefined && <span className={`nav-badge ${n.alert ? 'alert' : ''}`}>{n.badge}</span>}
-            </a>
-          ))}
-        </nav>
-        <div className="mode-card">
-          {api.mode === 'demo' ? (
-            <>
-              <span className="mode-pill demo">Demo mode</span>
-              <p>Runs the same stock logic as the AWS Lambda, inside your browser. Open a second tab as another volunteer to see live sync.</p>
-              <button className="btn btn-ghost btn-sm" onClick={resetDemo}>Reset demo data</button>
-            </>
-          ) : (
-            <>
-              <span className="mode-pill cloud">Live on AWS</span>
-              <p>Amplify · AppSync · Lambda · DynamoDB</p>
-              {snapshot.collectionPoints.length === 0 && canCoordinate && (
-                <button className="btn btn-primary btn-sm" onClick={() => run('Demo city loaded', () => api.seedDemoData(actor, {}))}>Load demo city</button>
-              )}
-            </>
-          )}
-        </div>
-      </aside>
-
-      <div className="main">
-        <header className="topbar">
-          <div className="sync muted small">
-            <span className="live-dot">live</span>
-            <span className="sync-time">{lastSync ? `synced ${lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'connecting…'}</span>
-            <button className="icon-btn" onClick={() => void refresh()} aria-label="Refresh"><IconRefresh size={15} /></button>
-          </div>
-          <div className="who">
-            <IconUser size={16} />
-            {switchPersona ? (
-              <select
-                value={actor.id}
-                onChange={(e) => {
-                  const p = DEMO_PERSONAS.find((x) => x.id === e.target.value);
-                  if (p) switchPersona(p);
-                }}
-                aria-label="Act as"
-              >
-                {DEMO_PERSONAS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {p.isCoordinator ? 'coordinator' : 'volunteer'}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span>
-                <strong>{actor.name}</strong> <span className="muted small">{actor.isCoordinator ? 'coordinator' : 'volunteer'}</span>
-              </span>
-            )}
-            {signOut && <button className="btn btn-ghost btn-sm" onClick={signOut}>Sign out</button>}
-          </div>
-        </header>
-
-        {myAlerts > 0 && view !== 'runs' && (
-          <button className="global-alert" onClick={() => go('runs')}>
-            A shelter changed its request while you're carrying a bundle for it. Tap to choose: reroute, deliver anyway or return to stock →
-          </button>
-        )}
-
-        <main className="content">
-          {loading ? (
-            <div className="loading"><span className="spinner" /> Loading the latest stock…</div>
-          ) : (
-            <>
-              {view === 'board' && <Dashboard go={go} />}
-              {view === 'stock' && <StockView />}
-              {view === 'shelters' && <SheltersView />}
-              {view === 'runs' && <MyRunsView go={go} />}
-              {view === 'lab' && <RaceLabView go={go} />}
-            </>
-          )}
+    <MotionConfig reducedMotion="user">
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-full focus:bg-earth focus:px-4 focus:py-2 focus:text-cream">Skip to content</a>
+      <WarmthTrail />
+      <div className="relative z-10 flex min-h-screen flex-col">
+        <TopNav page={page} />
+        <SeedBanner />
+        <main id="main" className="flex-1 pb-28 pt-8 md:pb-16">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${page}/${route.param ?? ''}/${actor.id}`}
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <Suspense fallback={<PageFallback />}>
+                {page === 'home' && <Landing />}
+                {page === 'dashboard' && <Dashboard />}
+                {page === 'points' && <CollectionPoints />}
+                {page === 'shelters' && <ShelterRequests />}
+                {page === 'pickups' && (route.param ? <PickupDetail id={route.param} /> : <Pickups />)}
+                {page === 'about' && <About />}
+                {page === 'join' && <Join />}
+                {page === 'lab' && <Lab />}
+              </Suspense>
+            </motion.div>
+          </AnimatePresence>
         </main>
-
-        <nav className="bottom-nav">
-          {nav.map((n) => (
-            <a key={n.id} href={`#/${n.id}`} className={view === n.id ? 'active' : ''}>
-              {n.icon}
-              <span>{n.label.split(' ')[0]}</span>
-              {n.badge !== undefined && <i className={n.alert ? 'alert' : ''}>{n.badge}</i>}
-            </a>
-          ))}
-        </nav>
+        <Footer />
       </div>
+      <BottomNav page={page} />
       <Toasts />
+      <Celebration />
+    </MotionConfig>
+  );
+}
+
+function PageFallback() {
+  return (
+    <div className="mx-auto grid max-w-7xl gap-5 px-5" aria-busy="true" aria-label="Loading">
+      <Skeleton className="h-44 !rounded-[2.25rem]" />
+      <div className="grid gap-5 md:grid-cols-3">
+        <Skeleton className="h-56 !rounded-[1.75rem]" />
+        <Skeleton className="h-56 !rounded-[1.75rem]" />
+        <Skeleton className="h-56 !rounded-[1.75rem]" />
+      </div>
     </div>
+  );
+}
+
+/** Cloud mode with an empty database: let an administrator load the demo city. */
+function SeedBanner() {
+  const { api, snapshot, loading, canCoordinate, run, actor } = useApp();
+  const [busy, setBusy] = useState(false);
+  if (api.mode !== 'cloud' || loading || snapshot.collectionPoints.length > 0) return null;
+  return (
+    <div className="mx-auto mt-4 flex max-w-7xl flex-wrap items-center gap-4 rounded-[1.6rem] border border-mustard/40 bg-mustard-soft px-5 py-4">
+      <Database className="size-5" />
+      <p className="flex-1 text-sm">
+        Your AWS backend is live and empty. {canCoordinate ? 'Load the demo city to start.' : 'Ask an administrator to load data.'}
+      </p>
+      {canCoordinate && (
+        <Button size="sm" variant="primary" disabled={busy} onClick={async () => { setBusy(true); await run('Demo city loaded', () => api.seedDemoData(actor, {})); setBusy(false); }}>
+          {busy ? 'Loading…' : 'Load demo city'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function Footer() {
+  const { api, lastSync } = useApp();
+  return (
+    <footer className="relative mt-auto border-t border-line bg-cream/70">
+      <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 md:grid-cols-[1.4fr_1fr_1fr]">
+        <div>
+          <Brand />
+          <p className="mt-3 max-w-sm text-sm text-earth-soft">Connecting winter donations, caring volunteers, and shelters that need a little extra warmth.</p>
+        </div>
+        <nav aria-label="Footer">
+          <h2 className="font-display text-sm font-extrabold">Explore</h2>
+          <ul className="mt-3 grid gap-2 text-sm">
+            {NAV.map((n) => (
+              <li key={n.page}><a className="text-earth-soft hover:text-terracotta-700" href={href(n.page === 'home' ? '' : n.page)}>{n.label}</a></li>
+            ))}
+          </ul>
+        </nav>
+        <div className="text-sm">
+          <h2 className="font-display font-extrabold">Status</h2>
+          <p className="mt-3 flex items-center gap-2 text-earth-soft">
+            <span className={`size-2.5 rounded-full ${api.mode === 'cloud' ? 'bg-forest' : 'bg-mustard'}`} />
+            {api.mode === 'cloud' ? 'Live on AWS' : 'Demo Mode (in your browser)'}
+          </p>
+          {lastSync && <p className="mt-1 text-earth-faint">Synced {lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}
+          <p className="mt-4 text-earth-faint">Built on AWS Amplify, Lambda and DynamoDB for Winter Hacks 2026.</p>
+        </div>
+      </div>
+    </footer>
   );
 }

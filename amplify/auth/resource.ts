@@ -2,7 +2,8 @@ import { defineAuth } from '@aws-amplify/backend';
 
 /**
  * Amazon Cognito user pool. Volunteers sign up with email.
- * Members of the "coordinators" group can post/edit shelter requests and load demo data
+ * Roles: "coordinators" = administrators, "managers" = collection point managers,
+ * everyone else is a volunteer. Members of the "coordinators" group can post/edit shelter requests and load demo data
  * (enforced in the stock-ops Lambda when ENFORCE_ROLES=true).
  */
 export const auth = defineAuth({
@@ -15,5 +16,5 @@ export const auth = defineAuth({
       mutable: true,
     },
   },
-  groups: ['coordinators'],
+  groups: ['coordinators', 'managers'],
 });

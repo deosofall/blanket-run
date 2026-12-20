@@ -7,10 +7,10 @@ import { URGENCY_WEIGHT, isActiveClaim, kindLabel, remainingOf } from '../../sha
 import { indexSnapshot } from '../lib/format';
 
 const URGENCY_COLOR: Record<Urgency, string> = {
-  LOW: '#64748b',
-  MEDIUM: '#0ea5e9',
-  HIGH: '#f59e0b',
-  CRITICAL: '#e11d48',
+  LOW: '#8a7566',
+  MEDIUM: '#b8892f',
+  HIGH: '#d97745',
+  CRITICAL: '#9c4b22',
 };
 
 function pointIcon(units: number) {
@@ -31,7 +31,7 @@ function shelterIcon(color: string, remaining: number, alert: boolean) {
   });
 }
 
-export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: Snapshot; height?: number; focusClaimIds?: string[] }) {
+export default function MapView({ snapshot, height = 420, focusClaimIds, legend = true }: { snapshot: Snapshot; height?: number; focusClaimIds?: string[]; legend?: boolean }) {
   const idx = useMemo(() => indexSnapshot(snapshot), [snapshot]);
 
   const center = useMemo<[number, number]>(() => {
@@ -43,7 +43,7 @@ export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: S
   const activeClaims = snapshot.claims.filter(isActiveClaim).filter((c) => !focusClaimIds || focusClaimIds.includes(c.id));
 
   return (
-    <div className="map-wrap" style={{ height }}>
+    <div className="relative overflow-hidden rounded-[1.5rem]" style={{ height }}>
       <MapContainer center={center} zoom={11} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -54,7 +54,7 @@ export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: S
           const from = idx.points.get(c.collectionPointId);
           const to = idx.shelters.get(c.shelterId);
           if (!from || !to) return null;
-          const color = c.alert ? '#e11d48' : c.status === 'PICKED_UP' ? '#2563eb' : '#64748b';
+          const color = c.alert ? '#9c4b22' : c.status === 'PICKED_UP' ? '#315b4c' : '#d6a84b';
           const bundle = idx.bundles.get(c.bundleId);
           return (
             <Polyline
@@ -78,9 +78,9 @@ export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: S
             <Marker key={p.id} position={[p.lat, p.lng]} icon={pointIcon(blankets + jackets)}>
               <Popup>
                 <strong>{p.name}</strong>
-                <div className="popup-sub">Collection point · {p.hours}</div>
-                <div className="popup-row">{blankets} blankets · {jackets} jackets available</div>
-                <div className="popup-row muted">{stock.length} bundles ready for pickup</div>
+                <div style={{ color: '#6f5a4d', marginBottom: 4 }}>Collection point · {p.hours}</div>
+                <div >{blankets} blankets · {jackets} jackets available</div>
+                <div style={{ color: '#6f5a4d' }}>{stock.length} bundles ready for pickup</div>
               </Popup>
             </Marker>
           );
@@ -92,13 +92,13 @@ export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: S
           const top = needs.filter((n) => remainingOf(n) > 0).sort((a, b) => URGENCY_WEIGHT[b.urgency] - URGENCY_WEIGHT[a.urgency])[0];
           const alert = snapshot.claims.some((c) => c.shelterId === s.id && c.alert && isActiveClaim(c));
           return (
-            <Marker key={s.id} position={[s.lat, s.lng]} icon={shelterIcon(top ? URGENCY_COLOR[top.urgency] : '#16a34a', remaining, alert)}>
+            <Marker key={s.id} position={[s.lat, s.lng]} icon={shelterIcon(top ? URGENCY_COLOR[top.urgency] : '#315b4c', remaining, alert)}>
               <Popup>
                 <strong>{s.name}</strong>
-                <div className="popup-sub">Shelter · {s.beds} beds</div>
-                {needs.length === 0 && <div className="popup-row">No open requests</div>}
+                <div style={{ color: '#6f5a4d', marginBottom: 4 }}>Shelter · {s.beds} beds</div>
+                {needs.length === 0 && <div >No open requests</div>}
                 {needs.map((n) => (
-                  <div key={n.id} className="popup-row">
+                  <div key={n.id} >
                     {kindLabel(n.kind, n.fit)}: {n.fulfilled}/{n.requested} delivered, {n.pledged} on the way{' '}
                     <span style={{ color: URGENCY_COLOR[n.urgency], fontWeight: 600 }}>· {n.urgency.toLowerCase()}</span>
                   </div>
@@ -108,13 +108,14 @@ export function MapView({ snapshot, height = 420, focusClaimIds }: { snapshot: S
           );
         })}
       </MapContainer>
-      <div className="map-legend">
-        <span><i className="lg lg-point" />Collection point (units in stock)</span>
-        <span><i className="lg lg-shelter" />Shelter (units still needed)</span>
-        <span><i className="lg lg-dash" />Claimed</span>
-        <span><i className="lg lg-solid" />On the way</span>
-        <span><i className="lg lg-alert" />Needs attention</span>
-      </div>
+      {legend && (
+        <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap gap-x-4 gap-y-1 rounded-2xl bg-ivory/90 px-3 py-2 text-[11.5px] font-semibold text-earth shadow-[var(--shadow-soft)] backdrop-blur">
+          <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-full bg-forest" />Collection point</span>
+          <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-full bg-terracotta" />Shelter (units needed)</span>
+          <span className="flex items-center gap-1.5"><i className="h-0.5 w-4 border-t-2 border-dashed border-mustard" />Claimed</span>
+          <span className="flex items-center gap-1.5"><i className="h-1 w-4 rounded bg-forest" />On the way</span>
+        </div>
+      )}
     </div>
   );
 }
