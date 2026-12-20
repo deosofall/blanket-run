@@ -123,7 +123,7 @@ function SeedBanner() {
   const [busy, setBusy] = useState(false);
   if (api.mode !== 'cloud' || loading || snapshot.collectionPoints.length > 0) return null;
   return (
-    <div className="mx-auto mt-4 flex max-w-7xl flex-wrap items-center gap-4 rounded-[1.6rem] border border-mustard/40 bg-mustard-soft px-5 py-4">
+    <div className="relative z-30 mx-auto mt-4 flex max-w-7xl flex-wrap items-center gap-4 rounded-[1.6rem] border border-mustard/40 bg-mustard-soft px-5 py-4">
       <Database className="size-5" />
       <p className="flex-1 text-sm">
         Your AWS backend is live and empty. {canCoordinate ? 'Load the demo city to start.' : 'Ask an administrator to load data.'}
