@@ -1,7 +1,7 @@
 /**
  * stock-ops Lambda — AppSync resolver for every Blanket Run mutation.
  *
- * AppSync calls this with { info.fieldName, arguments, identity }. We build an
+ * AppSync calls this with { fieldName, arguments, identity }. We build an
  * Actor from the Cognito identity, route to the matching shared operation and
  * return its OpResult (AppSync then fans it out on `onStockChanged`).
  */
@@ -15,8 +15,14 @@ const store = new DynamoStore();
 
 type Args = Record<string, unknown> & { actorName?: string | null };
 
-export const handler = async (event: AppSyncResolverEvent<Args>) => {
-  const field = event.info.fieldName as OperationName;
+/**
+ * Amplify Gen 2's `a.handler.function` sends `{ typeName, fieldName, arguments, identity, ... }`
+ * with the field name at the top level; a direct AppSync Lambda resolver nests it under `info`.
+ */
+type ResolverEvent = AppSyncResolverEvent<Args> & { fieldName?: string };
+
+export const handler = async (event: ResolverEvent) => {
+  const field = (event.fieldName ?? event.info?.fieldName) as OperationName;
   const identity = event.identity as AppSyncIdentityCognito | null;
   const groups = identity?.groups ?? [];
 
